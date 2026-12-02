@@ -123,5 +123,173 @@
       { "turn": 13, "name": "NGK Chicane", "brake_pct": 0.825, "apex_pct": 0.858, "exit_pct": 0.892 },
       { "turn": 15, "name": "Coca-Cola Kurve", "brake_pct": 0.922, "apex_pct": 0.952, "exit_pct": 0.980 }
     ]
+  },
+  {
+    "slug": "barcelona-gp",
+    "name": "Circuit de Barcelona-Catalunya - Grand Prix",
+    "length_km": 4.657,
+    "corners": [
+      { "turn": 1, "name": "Elf", "brake_pct": 0.168, "apex_pct": 0.198, "exit_pct": 0.228 },
+      { "turn": 4, "name": "Repsol", "brake_pct": 0.342, "apex_pct": 0.372, "exit_pct": 0.402 },
+      { "turn": 5, "name": "Seat", "brake_pct": 0.428, "apex_pct": 0.455, "exit_pct": 0.482 },
+      { "turn": 7, "name": "Wurth", "brake_pct": 0.542, "apex_pct": 0.568, "exit_pct": 0.592 },
+      { "turn": 10, "name": "La Caixa", "brake_pct": 0.715, "apex_pct": 0.742, "exit_pct": 0.770 },
+      { "turn": 12, "name": "Banc Sabadell", "brake_pct": 0.812, "apex_pct": 0.840, "exit_pct": 0.868 },
+      { "turn": 14, "name": "Catalunya", "brake_pct": 0.905, "apex_pct": 0.932, "exit_pct": 0.962 }
+    ]
+  },
+  {
+    "slug": "aragon-gp",
+    "name": "MotorLand Aragón - Grand Prix",
+    "length_km": 5.345,
+    "corners": [
+      { "turn": 1, "name": "Curva 1", "brake_pct": 0.088, "apex_pct": 0.112, "exit_pct": 0.138 },
+      { "turn": 5, "name": "Curva 5", "brake_pct": 0.245, "apex_pct": 0.272, "exit_pct": 0.298 },
+      { "turn": 7, "name": "Curva 7", "brake_pct": 0.348, "apex_pct": 0.372, "exit_pct": 0.398 },
+      { "turn": 8, "name": "Sacacorchos", "brake_pct": 0.425, "apex_pct": 0.452, "exit_pct": 0.482 },
+      { "turn": 12, "name": "Curva 12", "brake_pct": 0.595, "apex_pct": 0.620, "exit_pct": 0.648 },
+      { "turn": 16, "name": "Frenada Recta Trasera", "brake_pct": 0.845, "apex_pct": 0.875, "exit_pct": 0.910 }
+    ]
+  },
+  {
+    "slug": "jerez-gp",
+    "name": "Circuito de Jerez - Ángel Nieto",
+    "length_km": 4.428,
+    "corners": [
+      { "turn": 1, "name": "Expo 92", "brake_pct": 0.105, "apex_pct": 0.132, "exit_pct": 0.158 },
+      { "turn": 2, "name": "Michelin", "brake_pct": 0.185, "apex_pct": 0.212, "exit_pct": 0.240 },
+      { "turn": 5, "name": "Sito Pons", "brake_pct": 0.365, "apex_pct": 0.398, "exit_pct": 0.430 },
+      { "turn": 6, "name": "Dani Pedrosa", "brake_pct": 0.520, "apex_pct": 0.548, "exit_pct": 0.575 },
+      { "turn": 9, "name": "Ángel Nieto", "brake_pct": 0.690, "apex_pct": 0.718, "exit_pct": 0.745 },
+      { "turn": 13, "name": "Jorge Lorenzo", "brake_pct": 0.902, "apex_pct": 0.932, "exit_pct": 0.962 }
+    ]
+  },
+  {
+    "slug": "valencia-gp",
+    "name": "Circuit Ricardo Tormo",
+    "length_km": 4.005,
+    "corners": [
+      { "turn": 1, "name": "Aspar", "brake_pct": 0.148, "apex_pct": 0.172, "exit_pct": 0.198 },
+      { "turn": 2, "name": "Doohan", "brake_pct": 0.245, "apex_pct": 0.275, "exit_pct": 0.305 },
+      { "turn": 4, "name": "Nico Terol", "brake_pct": 0.365, "apex_pct": 0.392, "exit_pct": 0.420 },
+      { "turn": 6, "name": "Ángel Nieto", "brake_pct": 0.485, "apex_pct": 0.515, "exit_pct": 0.545 },
+      { "turn": 8, "name": "Bernat Martínez", "brake_pct": 0.618, "apex_pct": 0.648, "exit_pct": 0.678 },
+      { "turn": 11, "name": "Jaume Masià", "brake_pct": 0.748, "apex_pct": 0.775, "exit_pct": 0.802 },
+      { "turn": 14, "name": "Adrián Campos", "brake_pct": 0.895, "apex_pct": 0.928, "exit_pct": 0.960 }
+    ]
+  },
+  {
+    "slug": "silverstone-gp",
+    "name": "Silverstone Circuit - Grand Prix",
+    "length_km": 5.891,
+    "corners": [
+      { "turn": 3, "name": "Village", "brake_pct": 0.125, "apex_pct": 0.148, "exit_pct": 0.170 },
+      { "turn": 4, "name": "The Loop", "brake_pct": 0.180, "apex_pct": 0.205, "exit_pct": 0.232 },
+      { "turn": 6, "name": "Brooklands", "brake_pct": 0.338, "apex_pct": 0.362, "exit_pct": 0.385 },
+      { "turn": 7, "name": "Luffield", "brake_pct": 0.392, "apex_pct": 0.422, "exit_pct": 0.452 },
+      { "turn": 9, "name": "Copse", "brake_pct": 0.525, "apex_pct": 0.548, "exit_pct": 0.572 },
+      { "turn": 15, "name": "Stowe", "brake_pct": 0.778, "apex_pct": 0.805, "exit_pct": 0.832 },
+      { "turn": 16, "name": "Vale", "brake_pct": 0.885, "apex_pct": 0.912, "exit_pct": 0.942 }
+    ]
+  },
+  {
+    "slug": "red-bull-ring-gp",
+    "name": "Red Bull Ring - Grand Prix",
+    "length_km": 4.318,
+    "corners": [
+      { "turn": 1, "name": "Niki Lauda Kurve", "brake_pct": 0.135, "apex_pct": 0.162, "exit_pct": 0.192 },
+      { "turn": 3, "name": "Remus", "brake_pct": 0.365, "apex_pct": 0.395, "exit_pct": 0.428 },
+      { "turn": 4, "name": "Schlossgold", "brake_pct": 0.548, "apex_pct": 0.578, "exit_pct": 0.610 },
+      { "turn": 6, "name": "Rauch", "brake_pct": 0.675, "apex_pct": 0.702, "exit_pct": 0.730 },
+      { "turn": 9, "name": "Rindt", "brake_pct": 0.845, "apex_pct": 0.872, "exit_pct": 0.898 },
+      { "turn": 10, "name": "Red Bull Mobile", "brake_pct": 0.915, "apex_pct": 0.942, "exit_pct": 0.972 }
+    ]
+  },
+  {
+    "slug": "zandvoort-gp",
+    "name": "Circuit Zandvoort - Grand Prix",
+    "length_km": 4.259,
+    "corners": [
+      { "turn": 1, "name": "Tarzanbocht", "brake_pct": 0.118, "apex_pct": 0.152, "exit_pct": 0.185 },
+      { "turn": 3, "name": "Hugenholtzbocht", "brake_pct": 0.235, "apex_pct": 0.265, "exit_pct": 0.295 },
+      { "turn": 9, "name": "Bocht 9", "brake_pct": 0.565, "apex_pct": 0.592, "exit_pct": 0.620 },
+      { "turn": 11, "name": "Hans Ernst Bocht", "brake_pct": 0.705, "apex_pct": 0.738, "exit_pct": 0.772 },
+      { "turn": 13, "name": "Kumhobocht", "brake_pct": 0.845, "apex_pct": 0.872, "exit_pct": 0.900 }
+    ]
+  },
+  {
+    "slug": "laguna-seca",
+    "name": "WeatherTech Raceway at Laguna Seca",
+    "length_km": 3.602,
+    "corners": [
+      { "turn": 2, "name": "Andretti Hairpin", "brake_pct": 0.128, "apex_pct": 0.168, "exit_pct": 0.205 },
+      { "turn": 5, "name": "Curva 5", "brake_pct": 0.388, "apex_pct": 0.418, "exit_pct": 0.448 },
+      { "turn": 6, "name": "Curva 6", "brake_pct": 0.515, "apex_pct": 0.542, "exit_pct": 0.570 },
+      { "turn": 8, "name": "Corkscrew (Sacacorchos)", "brake_pct": 0.665, "apex_pct": 0.702, "exit_pct": 0.738 },
+      { "turn": 11, "name": "Última Horquilla", "brake_pct": 0.885, "apex_pct": 0.918, "exit_pct": 0.952 }
+    ]
+  },
+  {
+    "slug": "mount-panorama",
+    "name": "Mount Panorama Circuit",
+    "length_km": 6.213,
+    "corners": [
+      { "turn": 1, "name": "Hell Corner", "brake_pct": 0.042, "apex_pct": 0.065, "exit_pct": 0.088 },
+      { "turn": 2, "name": "Griffins Bend", "brake_pct": 0.198, "apex_pct": 0.222, "exit_pct": 0.248 },
+      { "turn": 4, "name": "The Cutting", "brake_pct": 0.285, "apex_pct": 0.310, "exit_pct": 0.335 },
+      { "turn": 18, "name": "Forrests Elbow", "brake_pct": 0.592, "apex_pct": 0.618, "exit_pct": 0.642 },
+      { "turn": 21, "name": "The Chase", "brake_pct": 0.838, "apex_pct": 0.868, "exit_pct": 0.898 },
+      { "turn": 23, "name": "Murrays Corner", "brake_pct": 0.935, "apex_pct": 0.958, "exit_pct": 0.982 }
+    ]
+  },
+  {
+    "slug": "algarve-gp",
+    "name": "Autódromo Internacional do Algarve - Grand Prix",
+    "length_km": 4.653,
+    "corners": [
+      { "turn": 1, "name": "Primeira", "brake_pct": 0.155, "apex_pct": 0.185, "exit_pct": 0.212 },
+      { "turn": 3, "name": "Lagos", "brake_pct": 0.245, "apex_pct": 0.275, "exit_pct": 0.305 },
+      { "turn": 5, "name": "Torre VIP", "brake_pct": 0.398, "apex_pct": 0.428, "exit_pct": 0.458 },
+      { "turn": 8, "name": "Samsung", "brake_pct": 0.548, "apex_pct": 0.575, "exit_pct": 0.602 },
+      { "turn": 13, "name": "Sagres", "brake_pct": 0.768, "apex_pct": 0.798, "exit_pct": 0.828 }
+    ]
+  },
+  {
+    "slug": "hockenheim-gp",
+    "name": "Hockenheimring Baden-Württemberg - Grand Prix",
+    "length_km": 4.574,
+    "corners": [
+      { "turn": 1, "name": "Nordkurve", "brake_pct": 0.088, "apex_pct": 0.112, "exit_pct": 0.138 },
+      { "turn": 2, "name": "Einfahrt Parabolika", "brake_pct": 0.182, "apex_pct": 0.212, "exit_pct": 0.242 },
+      { "turn": 6, "name": "Spitzkehre", "brake_pct": 0.455, "apex_pct": 0.488, "exit_pct": 0.520 },
+      { "turn": 8, "name": "Mercedes Tribüne", "brake_pct": 0.605, "apex_pct": 0.635, "exit_pct": 0.665 },
+      { "turn": 12, "name": "Sachskurve", "brake_pct": 0.785, "apex_pct": 0.820, "exit_pct": 0.852 },
+      { "turn": 16, "name": "Südkurve", "brake_pct": 0.905, "apex_pct": 0.940, "exit_pct": 0.972 }
+    ]
+  },
+  {
+    "slug": "fuji-gp",
+    "name": "Fuji International Speedway - Grand Prix",
+    "length_km": 4.563,
+    "corners": [
+      { "turn": 1, "name": "TGR Corner", "brake_pct": 0.228, "apex_pct": 0.258, "exit_pct": 0.288 },
+      { "turn": 3, "name": "Coca-Cola", "brake_pct": 0.365, "apex_pct": 0.392, "exit_pct": 0.418 },
+      { "turn": 6, "name": "Hairpin", "brake_pct": 0.525, "apex_pct": 0.555, "exit_pct": 0.585 },
+      { "turn": 10, "name": "Dunlop", "brake_pct": 0.695, "apex_pct": 0.728, "exit_pct": 0.760 },
+      { "turn": 15, "name": "Panasonic", "brake_pct": 0.885, "apex_pct": 0.920, "exit_pct": 0.955 }
+    ]
+  },
+  {
+    "slug": "mugello-gp",
+    "name": "Autodromo Internazionale del Mugello",
+    "length_km": 5.245,
+    "corners": [
+      { "turn": 1, "name": "San Donato", "brake_pct": 0.165, "apex_pct": 0.198, "exit_pct": 0.230 },
+      { "turn": 2, "name": "Luco-Poggio Secco", "brake_pct": 0.258, "apex_pct": 0.292, "exit_pct": 0.325 },
+      { "turn": 4, "name": "Materassi-Borgo", "brake_pct": 0.368, "apex_pct": 0.402, "exit_pct": 0.435 },
+      { "turn": 10, "name": "Scarperia-Palagio", "brake_pct": 0.618, "apex_pct": 0.652, "exit_pct": 0.685 },
+      { "turn": 12, "name": "Correntaio", "brake_pct": 0.735, "apex_pct": 0.768, "exit_pct": 0.800 },
+      { "turn": 15, "name": "Bucine", "brake_pct": 0.885, "apex_pct": 0.925, "exit_pct": 0.962 }
+    ]
   }
 ]

@@ -37,6 +37,7 @@ type Plan struct {
 	FocusTurn     int       `json:"focus_turn"`
 	FocusTurnName string    `json:"focus_turn_name"`
 	AvgTimeLossMs int       `json:"avg_time_loss_ms"`
+	MaxFires      int       `json:"max_fires,omitempty"` // Max laps to speak this exact plan before assimilation silence (0 = unlimited)
 	Triggers      []Trigger `json:"triggers"`
 }
 
@@ -93,7 +94,9 @@ type Evaluator struct {
 	silenced     atomic.Bool
 	speaker      Speaker
 	seenPlanPtr  *Plan
+	seenPlanID   string
 	lastFiredLap [MaxTriggersPerPlan]int32
+	firedCount   [MaxTriggersPerPlan]int
 	prevPct      float32
 	initialized  bool
 }
@@ -138,9 +141,18 @@ func (e *Evaluator) Step(currLap int32, currPct float32, onPitRoad bool) {
 
 	plan := e.activePlan.Load()
 	if plan != e.seenPlanPtr {
+		sameID := plan != nil && plan.PlanID != "" && plan.PlanID == e.seenPlanID
 		e.seenPlanPtr = plan
-		for i := range e.lastFiredLap {
-			e.lastFiredLap[i] = -1
+		if plan != nil {
+			e.seenPlanID = plan.PlanID
+		} else {
+			e.seenPlanID = ""
+		}
+		if !sameID {
+			for i := range e.lastFiredLap {
+				e.lastFiredLap[i] = -1
+				e.firedCount[i] = 0
+			}
 		}
 	}
 
@@ -193,7 +205,11 @@ func (e *Evaluator) Step(currLap int32, currPct float32, onPitRoad bool) {
 		}
 
 		if crossed && effectiveLap >= 1 && e.lastFiredLap[i] != effectiveLap {
+			if plan.MaxFires > 0 && e.firedCount[i] >= plan.MaxFires {
+				continue
+			}
 			e.lastFiredLap[i] = effectiveLap
+			e.firedCount[i]++
 			e.speaker.Speak(trg)
 		}
 	}

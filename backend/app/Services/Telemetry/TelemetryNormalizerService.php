@@ -257,6 +257,7 @@ class TelemetryNormalizerService
                 'apex_pct' => $apexPct,
                 'exit_pct' => $exitPct,
                 'segment_time_ms' => $segmentTimeMs,
+                'approach_speed_ms' => round((float) ($windowSamples[0]['speed'] ?? 55.0), 2),
                 'brake_onset_pct' => $brakeOnsetPct ?? $brakePct,
                 'peak_brake' => round($peakBrake, 3),
                 'trail_brake_at_apex' => round($trailBrakeAtApex, 3),
@@ -975,7 +976,7 @@ class TelemetryNormalizerService
         return $pct >= $start || $pct <= $end;
     }
 
-    private function arcDistance(float $start, float $pct): float
+    public function arcDistance(float $start, float $pct): float
     {
         $diff = $pct - $start;
         if ($diff < 0.0) {

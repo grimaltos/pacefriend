@@ -88,3 +88,34 @@ func TestEvaluatorStepZeroAllocs(t *testing.T) {
 		t.Fatalf("expected 0 allocs in Evaluator.Step, got %f", allocs)
 	}
 }
+
+func TestEvaluatorRespectsMaxFiresAssimilationCapAcrossPlanReuploads(t *testing.T) {
+	spk := &recordingSpeaker{}
+	ev := NewEvaluator(spk)
+
+	makePlan := func() *Plan {
+		return &Plan{
+			PlanID:    "plan_spa_t5_same",
+			FocusTurn: 5,
+			MaxFires:  2,
+			Triggers: []Trigger{
+				{ID: "t5_pre_brake", Turn: 5, Phase: PhasePreBrake, TriggerPct: 0.250, Text: "Curva 5: ábrete al entrar."},
+			},
+		}
+	}
+
+	ev.SetPlan(makePlan())
+
+	for lap := int32(1); lap <= 4; lap++ {
+		if lap == 2 {
+			// Simulate backend returning the same PlanID on subsequent lap response
+			ev.SetPlan(makePlan())
+		}
+		ev.Step(lap, 0.200, false)
+		ev.Step(lap, 0.260, false)
+	}
+
+	if len(spk.fired) != 2 {
+		t.Fatalf("expected MaxFires=2 to cap identical plan at 2 spoken laps, got %d (%v)", len(spk.fired), spk.fired)
+	}
+}

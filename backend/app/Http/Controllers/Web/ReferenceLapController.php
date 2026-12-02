@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Lap;
 use App\Models\ReferenceLap;
 use App\Models\Track;
+use App\Services\Coaching\CommunityKnowledgeService;
 use App\Services\Garage61\Garage61ClientService;
 use App\Services\Garage61\Garage61CsvParserService;
 use App\Services\Garage61\Garage61ImporterService;
@@ -29,6 +30,7 @@ class ReferenceLapController extends Controller
         private readonly Garage61OAuthService $g61OAuth,
         private readonly TelemetryNormalizerService $normalizer,
         private readonly Garage61ImporterService $g61Importer,
+        private readonly CommunityKnowledgeService $communityKnowledge,
     ) {}
 
     public function index(Request $request): Response
@@ -178,7 +180,7 @@ class ReferenceLapController extends Controller
         $baselines = $this->normalizer->extractCornerBaselines($parsed['samples'], $track->corners ?? [], $parsed['lap_time_ms'], $track->length_km, true);
         $sectorSplits = $this->normalizer->extractSectorMetrics($parsed['samples'], $track->effectiveSectors(), $parsed['lap_time_ms'], $track->length_km, true);
 
-        ReferenceLap::query()->create([
+        $createdRef = ReferenceLap::query()->create([
             'user_id' => $request->user()->id,
             'track_id' => $track->id,
             'car_name' => $parsed['car_name'],
@@ -194,6 +196,8 @@ class ReferenceLapController extends Controller
             'corner_baselines' => $baselines,
             'sector_splits_ms' => $sectorSplits,
         ]);
+
+        $this->communityKnowledge->seedFromReferenceLap($createdRef, $track);
 
         return back()->with('success', "Vuelta de referencia cargada para {$track->name} ({$trackTemp} °C asfalto).");
     }

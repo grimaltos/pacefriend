@@ -188,7 +188,9 @@ class RadioEngineerService
         $shortForTurn1 = $this->isTurnOneCloseToStartLine($lap->track);
         $beatTarget = $lap->is_clean && $currentRef !== null && $lap->lap_time_ms <= $currentRef->lap_time_ms;
         $isNewSessionPb = $lap->is_clean && $previousBestMs !== null && $lap->lap_time_ms < ($previousBestMs - 80);
-        $improvedCorner = $lap->is_clean ? $this->detectFocusCornerImprovement($lap, $previousCoachingPlan) : null;
+        $improvedCorner = $lap->is_clean
+            ? $this->detectFocusCornerImprovement($lap, $previousCoachingPlan, (string) ($radio['corner_naming_mode'] ?? 'both'))
+            : null;
         $consistentPace = $lap->is_clean && $previousBestMs !== null && abs($lap->lap_time_ms - $previousBestMs) <= 180;
         $newAutopilotRef = $currentRef !== null && ($previousRef === null || $previousRef->id !== $currentRef->id);
 
@@ -419,7 +421,7 @@ class RadioEngineerService
      * @param  array<string, mixed>|null  $previousPlan
      * @return array{name: string, gain_ms: int}|null
      */
-    private function detectFocusCornerImprovement(Lap $lap, ?array $previousPlan): ?array
+    private function detectFocusCornerImprovement(Lap $lap, ?array $previousPlan, string $cornerNamingMode = 'both'): ?array
     {
         if ($previousPlan === null || empty($previousPlan['focus_turn']) || ! isset($previousPlan['avg_time_loss_ms'])) {
             return null;
@@ -432,8 +434,18 @@ class RadioEngineerService
             if ((int) ($cm['turn'] ?? 0) === $targetTurn && isset($cm['time_loss_ms'])) {
                 $gainMs = $prevAvgLoss - (int) $cm['time_loss_ms'];
                 if ($gainMs >= 120) {
+                    $rawName = trim((string) ($previousPlan['focus_turn_name'] ?? $cm['name'] ?? ''));
+                    $isGeneric = $rawName === '' || (bool) preg_match('/^curva\s+\d+$/i', $rawName);
+                    $spokenName = match ($cornerNamingMode) {
+                        'number' => "la curva {$targetTurn}",
+                        'name' => $isGeneric ? "la curva {$targetTurn}" : $rawName,
+                        default => ($isGeneric || stripos($rawName, "curva {$targetTurn}") !== false)
+                            ? $rawName
+                            : "la curva {$targetTurn}, {$rawName}",
+                    };
+
                     return [
-                        'name' => (string) ($previousPlan['focus_turn_name'] ?? $cm['name'] ?? "la curva {$targetTurn}"),
+                        'name' => $spokenName,
                         'gain_ms' => $gainMs,
                     ];
                 }

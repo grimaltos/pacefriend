@@ -6,6 +6,7 @@ use App\Models\DrivingSession;
 use App\Models\ReferenceLap;
 use App\Models\Track;
 use App\Models\User;
+use App\Services\Coaching\CommunityKnowledgeService;
 use App\Services\Telemetry\TelemetryNormalizerService;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -18,6 +19,7 @@ class Garage61ImporterService
         private readonly Garage61OAuthService $oauth,
         private readonly Garage61CsvParserService $csvParser,
         private readonly TelemetryNormalizerService $normalizer,
+        private readonly CommunityKnowledgeService $communityKnowledge,
     ) {}
 
     /**
@@ -176,7 +178,7 @@ class Garage61ImporterService
             ? "G61 · {$normalizedMeta['driver_name']} ({$normalizedMeta['track_temp_c']} °C)"
             : "G61 #{$lapId} ({$normalizedMeta['track_temp_c']} °C)";
 
-        return ReferenceLap::query()->create([
+        $created = ReferenceLap::query()->create([
             'user_id' => $user->id,
             'track_id' => $track->id,
             'car_name' => $knownCarName ?: $normalizedMeta['car_name'],
@@ -194,6 +196,11 @@ class Garage61ImporterService
             'corner_baselines' => $cornerBaselines,
             'sector_splits_ms' => $sectorSplitsMs,
         ]);
+
+        // Automatically seed PaceFriend's global anonymized community pool from every G61 import!
+        $this->communityKnowledge->seedFromReferenceLap($created, $track);
+
+        return $created;
     }
 
     /**

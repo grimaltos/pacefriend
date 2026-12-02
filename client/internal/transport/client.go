@@ -21,12 +21,13 @@ import (
 
 // LapResponse mirrors the JSON response returned by POST /api/v1/telemetry/lap.
 type LapResponse struct {
-	Status          string             `json:"status"`
-	LapStored       bool               `json:"lap_stored"`
-	CleanLapsWindow int                `json:"clean_laps_window"`
-	CoachingPlan    *coaching.Plan     `json:"coaching_plan"`
-	RadioCallouts   []coaching.Callout `json:"radio_callouts,omitempty"`
-	PitCommands     []irsdk.PitCommand `json:"pit_commands,omitempty"`
+	Status            string             `json:"status"`
+	LapStored         bool               `json:"lap_stored"`
+	CleanLapsWindow   int                `json:"clean_laps_window"`
+	CoachingPlan      *coaching.Plan     `json:"coaching_plan"`
+	ClearCoachingPlan bool               `json:"clear_coaching_plan,omitempty"`
+	RadioCallouts     []coaching.Callout `json:"radio_callouts,omitempty"`
+	PitCommands       []irsdk.PitCommand `json:"pit_commands,omitempty"`
 }
 
 // BriefingRequest is sent once upon entering track or when session/weather conditions shift.
@@ -508,7 +509,11 @@ func (u *Uploader) processJob(ctx context.Context, job uploadJob) {
 	u.executePitCommands(parsed.PitCommands)
 	u.dispatchRadioCallouts(ctx, parsed.RadioCallouts)
 
-	if parsed.CoachingPlan != nil {
+	if parsed.ClearCoachingPlan && parsed.CoachingPlan == nil {
+		if u.evaluator != nil {
+			u.evaluator.SetPlan(nil)
+		}
+	} else if parsed.CoachingPlan != nil {
 		if u.speaker != nil {
 			if err := u.speaker.Preload(ctx, parsed.CoachingPlan); err != nil && u.logger != nil {
 				u.logger.Warn("audio preload warning", slog.Any("err", err))

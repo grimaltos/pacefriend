@@ -117,12 +117,18 @@ class User extends Authenticatable
             $pitMode = 'confirm';
         }
 
+        $cornerNaming = (string) ($prefs['corner_naming_mode'] ?? 'both');
+        if (! in_array($cornerNaming, ['number', 'name', 'both'], true)) {
+            $cornerNaming = 'both';
+        }
+
         return [
             'voice_id' => $voice,
             'radio_beep' => (bool) ($prefs['radio_beep'] ?? true),
             'pit_wall_fx' => (bool) ($prefs['pit_wall_fx'] ?? true),
             'finish_callout_mode' => $finishMode,
             'sector_callout_mode' => $sectorMode,
+            'corner_naming_mode' => $cornerNaming,
             'min_clean_laps' => max(2, min(5, (int) ($prefs['min_clean_laps'] ?? config('pacefriend.min_chronic_occurrences', 3)))),
             'fuel_alerts' => (bool) ($prefs['fuel_alerts'] ?? true),
             'tyre_temp_alerts' => (bool) ($prefs['tyre_temp_alerts'] ?? true),

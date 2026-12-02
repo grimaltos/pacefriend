@@ -129,6 +129,42 @@ class CommunityKnowledgeService
     }
 
     /**
+     * Seed PaceFriend's global anonymized community pool and CarPhysicsProfile whenever any user
+     * imports a valid Garage 61 lap (via OAuth2 Autopilot, URL, or CSV) or uploads a fast .ibt!
+     */
+    public function seedFromReferenceLap(ReferenceLap $ref, Track $track): void
+    {
+        if ($ref->lap_time_ms < 10000 || empty($ref->normalized_points) || empty($ref->corner_baselines)) {
+            return;
+        }
+
+        $syntheticLap = new Lap([
+            'track_id' => $track->id,
+            'car_name' => $ref->car_name,
+            'lap_time_ms' => $ref->lap_time_ms,
+            'track_temp_c' => $ref->track_temp_c,
+            'air_temp_c' => $ref->air_temp_c,
+            'is_wet' => (bool) $ref->is_wet,
+            'fuel_level_l' => $ref->fuel_level_l,
+            'fuel_used_l' => $ref->fuel_used_l,
+            'is_clean' => true,
+            'is_complete' => true,
+        ]);
+
+        $communityBestMs = $this->upsertAnonymizedCommunityReference(
+            $syntheticLap,
+            $track,
+            $ref->normalized_points,
+            $ref->corner_baselines,
+            $ref->sector_splits_ms ?? []
+        );
+
+        if ($ref->lap_time_ms <= (int) round(min($communityBestMs, $ref->lap_time_ms) * 1.035)) {
+            $this->learnCarPhysicsProfile($syntheticLap, $ref->corner_baselines);
+        }
+    }
+
+    /**
      * Resolve the learned Friction Circle lateral & braking G ceilings for a car & temperature,
      * applying physical thermal tyre degradation (~0.4% per °C away from the measured band)
      * so knowledge learned on ANY circuit/temperature transfers across the entire simulator!
@@ -202,15 +238,20 @@ class CommunityKnowledgeService
             }
 
             $isLocalMin = true;
+            $isLateralPeak = true;
             $maxApproachSpeed = $currSpeed;
             $hadBrakeOrLoad = false;
+            $currLoad = max(abs((float) ($grid[$i]['lat_g'] ?? 0.0)), abs((float) ($grid[$i]['yaw'] ?? 0.0)) * 4.5);
 
             for ($offset = -8; $offset <= 8; $offset++) {
                 $idx = ($i + $offset + $n) % $n;
                 $sp = (float) ($grid[$idx]['speed'] ?? 0.0);
+                $ld = max(abs((float) ($grid[$idx]['lat_g'] ?? 0.0)), abs((float) ($grid[$idx]['yaw'] ?? 0.0)) * 4.5);
                 if ($offset !== 0 && $sp < $currSpeed - 0.15) {
                     $isLocalMin = false;
-                    break;
+                }
+                if ($offset !== 0 && $ld > $currLoad + 0.05) {
+                    $isLateralPeak = false;
                 }
                 if ($offset < 0 && $sp > $maxApproachSpeed) {
                     $maxApproachSpeed = $sp;
@@ -220,12 +261,12 @@ class CommunityKnowledgeService
                 }
             }
 
-            if (! $isLocalMin || ! $hadBrakeOrLoad) {
-                continue;
-            }
+            $meaningfulDecel = ($maxApproachSpeed - $currSpeed) >= max(3.5, $maxApproachSpeed * 0.08);
+            $isBrakedCorner = $isLocalMin && $hadBrakeOrLoad && $meaningfulDecel;
+            // Also capture genuine high-load fast non-braking corners so real turn numbers stay aligned!
+            $isFastLoadedTurn = ! $isBrakedCorner && $isLateralPeak && $currLoad >= 1.25 && ($maxApproachSpeed - $currSpeed) >= 1.2;
 
-            // Require meaningful cornering deceleration (>= 8% speed drop from approach)
-            if (($maxApproachSpeed - $currSpeed) < max(3.5, $maxApproachSpeed * 0.08)) {
+            if (! $isBrakedCorner && ! $isFastLoadedTurn) {
                 continue;
             }
 

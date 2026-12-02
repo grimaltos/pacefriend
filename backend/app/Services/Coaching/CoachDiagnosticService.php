@@ -23,18 +23,28 @@ class CoachDiagnosticService
      * - Session Self-Optimal Corner Baseline + Intrinsic Vehicle Physics ('session_self')
      *   when no external reference exists or track conditions differ too much.
      *
-     * @return array{clean_laps_count: int, plan: array<string, mixed>|null}
+     * Applies human pit-wall pacing:
+     * - 1 single pre-corner trigger (no exit double-chatter),
+     * - Speed-timed trigger placement clamped after the previous corner's exit,
+     * - Max 2 varied cues per corner followed by 3-lap assimilation silence or rotation to #2/#3 bottleneck,
+     * - User-configurable corner naming ('number', 'name', 'both') + turn direction hint.
+     *
+     * @param  array<string, mixed>|null  $coachMemory
+     * @return array{clean_laps_count: int, plan: array<string, mixed>|null, in_assimilation?: bool, praise_text?: string|null}
      */
     public function buildCoachingPlan(
         User $user,
         Track $track,
         string $carName,
         ?ReferenceLap $referenceLap,
-        ?int $drivingSessionId = null
+        ?int $drivingSessionId = null,
+        ?array &$coachMemory = null,
+        int $currentLapNumber = 0
     ): array {
         $radio = $user->radioSettings();
         $windowSize = (int) config('pacefriend.clean_laps_window', 5);
         $minPasses = (int) $radio['min_clean_laps'];
+        $cornerNamingMode = (string) ($radio['corner_naming_mode'] ?? 'both');
 
         $query = Lap::query()
             ->where('user_id', $user->id)
@@ -56,7 +66,7 @@ class CoachDiagnosticService
 
         $referenceMode = $referenceLap !== null ? 'external_target' : 'session_self';
 
-        [$bottleneck, $maxCleanPasses] = $this->detectChronicBottleneck(
+        [$rankedCandidates, $maxCleanPasses] = $this->detectRankedBottlenecks(
             $recentLaps,
             $track,
             $carName,
@@ -65,21 +75,43 @@ class CoachDiagnosticService
             $minPasses
         );
 
-        if ($bottleneck === null || $maxCleanPasses < $minPasses) {
+        if ($maxCleanPasses < $minPasses) {
             return [
                 'clean_laps_count' => $maxCleanPasses,
                 'plan' => null,
             ];
         }
 
+        $memory = is_array($coachMemory) ? $coachMemory : [];
+        [$bottleneck, $variantIdx, $inAssimilation, $praiseText] = $this->selectCandidateWithRotation(
+            $rankedCandidates,
+            $memory,
+            $currentLapNumber,
+            $cornerNamingMode
+        );
+        if ($coachMemory !== null) {
+            $coachMemory = $memory;
+        }
+
+        if ($bottleneck === null) {
+            return [
+                'clean_laps_count' => $maxCleanPasses,
+                'plan' => null,
+                'in_assimilation' => $inAssimilation,
+                'praise_text' => $praiseText,
+            ];
+        }
+
         $callsign = $user->spokenCallsign();
-        [$preBrakeText, $postExitText] = $this->translateHabitToNaturalSpeech($callsign, $bottleneck);
+        $preBrakeText = $this->buildVariedPreCornerCallout(
+            $callsign,
+            $bottleneck,
+            $cornerNamingMode,
+            $variantIdx
+        );
 
         $preAudio = $this->voiceManager->ensureAudioClip($preBrakeText, $radio);
-        $postAudio = $this->voiceManager->ensureAudioClip($postExitText, $radio);
-
-        $preTriggerPct = $this->normalizer->wrapPct((float) $bottleneck['brake_pct'] - 0.040);
-        $postTriggerPct = $this->normalizer->wrapPct((float) $bottleneck['exit_pct'] + 0.012);
+        $preTriggerPct = $this->computeSafePreBrakePct($track, $bottleneck);
 
         $planSignature = substr(hash('sha256', implode(':', [
             $user->id,
@@ -87,10 +119,13 @@ class CoachDiagnosticService
             $referenceLap?->id ?? "self_{$drivingSessionId}",
             $bottleneck['turn'],
             $bottleneck['primary_issue'],
+            $variantIdx,
         ])), 0, 12);
 
         return [
             'clean_laps_count' => $maxCleanPasses,
+            'in_assimilation' => false,
+            'praise_text' => $praiseText,
             'plan' => [
                 'plan_id' => "plan_{$track->slug}_t{$bottleneck['turn']}_{$planSignature}",
                 'generated_at' => now()->toIso8601String(),
@@ -101,6 +136,7 @@ class CoachDiagnosticService
                 'focus_turn_name' => $bottleneck['name'],
                 'primary_issue' => $bottleneck['primary_issue'],
                 'avg_time_loss_ms' => $bottleneck['avg_time_loss_ms'],
+                'max_fires' => 2,
                 'telemetry_breakdown' => $bottleneck['telemetry_breakdown'],
                 'triggers' => [
                     [
@@ -112,15 +148,6 @@ class CoachDiagnosticService
                         'audio_url' => $preAudio['url'],
                         'audio_sha256' => $preAudio['sha256'],
                     ],
-                    [
-                        'id' => "t{$bottleneck['turn']}_post_exit",
-                        'turn' => $bottleneck['turn'],
-                        'phase' => 'post_exit',
-                        'trigger_pct' => $postTriggerPct,
-                        'text' => $postExitText,
-                        'audio_url' => $postAudio['url'],
-                        'audio_sha256' => $postAudio['sha256'],
-                    ],
                 ],
             ],
         ];
@@ -128,9 +155,9 @@ class CoachDiagnosticService
 
     /**
      * @param  array<int, Lap>  $recentLaps
-     * @return array{0: array<string, mixed>|null, 1: int}
+     * @return array{0: array<int, array<string, mixed>>, 1: int}
      */
-    private function detectChronicBottleneck(
+    private function detectRankedBottlenecks(
         array $recentLaps,
         Track $track,
         string $carName,
@@ -180,7 +207,7 @@ class CoachDiagnosticService
         $minLossThreshold = $referenceLap !== null
             ? (int) config('pacefriend.min_corner_loss_ms', 80)
             : 60; // Slightly tighter sensitivity when comparing against own session best
-        $bestCandidate = null;
+        $candidates = [];
 
         foreach ($passesByTurn as $turn => $rawPasses) {
             $filtered = $this->filterCornerSegmentOutliers($rawPasses, $windowSize);
@@ -306,83 +333,243 @@ class CoachDiagnosticService
 
             $effectiveLossMs = $passesComparativeCheck ? $avgLoss : $intrinsicEstimatedLossMs;
 
-            if ($bestCandidate === null || $effectiveLossMs > $bestCandidate['avg_time_loss_ms']) {
-                $sample0 = $filtered[0];
-                $avgEarlyBrakeM = array_sum($earlyBrakes) / $nEval;
-                $avgLateThrottleM = array_sum($lateThrottles) / $nEval;
-                $avgApexSpeedDelta = array_sum($apexSpeedDeltas) / $nEval;
-                $avgExitSpeedDelta = array_sum($exitSpeedDeltas) / $nEval;
-                $avgApexBrakeExcess = array_sum($apexBrakeExcesses) / $nEval;
-                $avgAbsExcess = array_sum($absExcesses) / $nEval;
-                $avgCoastingExcess = (int) round(array_sum($coastingExcesses) / $nEval);
-                $avgSteerJerk = array_sum($steerJerks) / $nEval;
-                $avgGearDelta = (int) round(array_sum($gearDeltas) / $nEval);
-                $missedCurbRatio = $missedCurbs / $nEval;
+            $sample0 = $filtered[0];
+            $latestPassLossMs = isset($sample0['time_loss_ms']) ? (int) $sample0['time_loss_ms'] : $effectiveLossMs;
+            $avgEarlyBrakeM = array_sum($earlyBrakes) / $nEval;
+            $avgLateThrottleM = array_sum($lateThrottles) / $nEval;
+            $avgApexSpeedDelta = array_sum($apexSpeedDeltas) / $nEval;
+            $avgExitSpeedDelta = array_sum($exitSpeedDeltas) / $nEval;
+            $avgApexBrakeExcess = array_sum($apexBrakeExcesses) / $nEval;
+            $avgAbsExcess = array_sum($absExcesses) / $nEval;
+            $avgCoastingExcess = (int) round(array_sum($coastingExcesses) / $nEval);
+            $avgSteerJerk = array_sum($steerJerks) / $nEval;
+            $avgGearDelta = (int) round(array_sum($gearDeltas) / $nEval);
+            $missedCurbRatio = $missedCurbs / $nEval;
 
-                $hasGeo = count($entryInsides) >= max(1, intdiv($nEval, 2));
-                $avgEntryInside = $hasGeo ? (array_sum($entryInsides) / count($entryInsides)) : 0.0;
-                $avgPreApexInside = $hasGeo ? (array_sum($preApexInsides) / count($preApexInsides)) : 0.0;
-                $avgApexInside = $hasGeo ? (array_sum($apexInsides) / count($apexInsides)) : 0.0;
-                $avgExitInside = $hasGeo ? (array_sum($exitInsides) / count($exitInsides)) : 0.0;
+            $hasGeo = count($entryInsides) >= max(1, intdiv($nEval, 2));
+            $avgEntryInside = $hasGeo ? (array_sum($entryInsides) / count($entryInsides)) : 0.0;
+            $avgPreApexInside = $hasGeo ? (array_sum($preApexInsides) / count($preApexInsides)) : 0.0;
+            $avgApexInside = $hasGeo ? (array_sum($apexInsides) / count($apexInsides)) : 0.0;
+            $avgExitInside = $hasGeo ? (array_sum($exitInsides) / count($exitInsides)) : 0.0;
 
-                $primaryIssue = $intrinsicIssue ?? $this->classifyCausalRootIssue(
-                    $avgEarlyBrakeM,
-                    $avgApexBrakeExcess,
-                    $avgApexSpeedDelta,
-                    $avgExitSpeedDelta,
-                    $avgLateThrottleM,
-                    $hasGeo,
-                    $avgEntryInside,
-                    $avgPreApexInside,
-                    $avgApexInside,
-                    $avgExitInside,
-                    $avgUndersteerDeg,
-                    $avgAbsRatio,
-                    $avgAbsExcess,
-                    $avgCoastingMs,
-                    $avgCoastingExcess,
-                    $avgSteerRate,
-                    $avgSteerJerk,
-                    $avgGearDelta,
-                    $missedCurbRatio
-                );
+            $primaryIssue = $intrinsicIssue ?? $this->classifyCausalRootIssue(
+                $avgEarlyBrakeM,
+                $avgApexBrakeExcess,
+                $avgApexSpeedDelta,
+                $avgExitSpeedDelta,
+                $avgLateThrottleM,
+                $hasGeo,
+                $avgEntryInside,
+                $avgPreApexInside,
+                $avgApexInside,
+                $avgExitInside,
+                $avgUndersteerDeg,
+                $avgAbsRatio,
+                $avgAbsExcess,
+                $avgCoastingMs,
+                $avgCoastingExcess,
+                $avgSteerRate,
+                $avgSteerJerk,
+                $avgGearDelta,
+                $missedCurbRatio
+            );
 
-                $bestCandidate = [
-                    'turn' => (int) $turn,
-                    'name' => (string) ($sample0['name'] ?? "Curva {$turn}"),
-                    'brake_pct' => (float) ($sample0['brake_pct'] ?? 0.0),
-                    'exit_pct' => (float) ($sample0['exit_pct'] ?? 0.0),
+            $candidates[] = [
+                'turn' => (int) $turn,
+                'name' => (string) ($sample0['name'] ?? "Curva {$turn}"),
+                'brake_pct' => (float) ($sample0['brake_pct'] ?? 0.0),
+                'exit_pct' => (float) ($sample0['exit_pct'] ?? 0.0),
+                'approach_speed_ms' => (float) ($sample0['approach_speed_ms'] ?? 56.0),
+                'turn_dir' => $turnDir,
+                'target_gear' => $targetGear,
+                'gear_delta' => $avgGearDelta,
+                'is_self_ref' => $referenceLap === null,
+                'avg_time_loss_ms' => $effectiveLossMs,
+                'latest_loss_ms' => $latestPassLossMs,
+                'avg_early_brake_m' => round($avgEarlyBrakeM, 1),
+                'avg_late_throttle_m' => round($avgLateThrottleM, 1),
+                'avg_apex_speed_delta_kmh' => round($avgApexSpeedDelta, 1),
+                'avg_exit_speed_delta_kmh' => round($avgExitSpeedDelta, 1),
+                'avg_apex_brake_excess' => round($avgApexBrakeExcess, 3),
+                'primary_issue' => $primaryIssue,
+                'telemetry_breakdown' => [
+                    'has_trajectory' => $hasGeo,
                     'turn_dir' => $turnDir,
                     'target_gear' => $targetGear,
                     'gear_delta' => $avgGearDelta,
-                    'is_self_ref' => $referenceLap === null,
-                    'avg_time_loss_ms' => $effectiveLossMs,
-                    'avg_early_brake_m' => round($avgEarlyBrakeM, 1),
-                    'avg_late_throttle_m' => round($avgLateThrottleM, 1),
-                    'avg_apex_speed_delta_kmh' => round($avgApexSpeedDelta, 1),
-                    'avg_apex_brake_excess' => round($avgApexBrakeExcess, 3),
-                    'primary_issue' => $primaryIssue,
-                    'telemetry_breakdown' => [
-                        'has_trajectory' => $hasGeo,
-                        'turn_dir' => $turnDir,
-                        'target_gear' => $targetGear,
-                        'gear_delta' => $avgGearDelta,
-                        'abs_active_pct' => (int) round($avgAbsRatio * 100),
-                        'coasting_ms' => $avgCoastingMs,
-                        'early_brake_m' => round($avgEarlyBrakeM, 1),
-                        'entry_inside_m' => round($avgEntryInside, 2),
-                        'pre_apex_inside_m' => round($avgPreApexInside, 2),
-                        'apex_inside_m' => round($avgApexInside, 2),
-                        'exit_inside_m' => round($avgExitInside, 2),
-                        'understeer_deg' => round($avgUndersteerDeg, 1),
-                        'late_throttle_m' => round($avgLateThrottleM, 1),
-                        'apex_speed_delta_kmh' => round($avgApexSpeedDelta, 1),
-                    ],
-                ];
+                    'abs_active_pct' => (int) round($avgAbsRatio * 100),
+                    'coasting_ms' => $avgCoastingMs,
+                    'early_brake_m' => round($avgEarlyBrakeM, 1),
+                    'entry_inside_m' => round($avgEntryInside, 2),
+                    'pre_apex_inside_m' => round($avgPreApexInside, 2),
+                    'apex_inside_m' => round($avgApexInside, 2),
+                    'exit_inside_m' => round($avgExitInside, 2),
+                    'understeer_deg' => round($avgUndersteerDeg, 1),
+                    'late_throttle_m' => round($avgLateThrottleM, 1),
+                    'apex_speed_delta_kmh' => round($avgApexSpeedDelta, 1),
+                ],
+            ];
+        }
+
+        usort($candidates, static fn (array $a, array $b) => $b['avg_time_loss_ms'] <=> $a['avg_time_loss_ms']);
+
+        return [$candidates, $maxCleanPasses];
+    }
+
+    /**
+     * Apply human race-engineer rotation & anti-repetition rules:
+     * - Speak about a corner at most 2 consecutive laps (with distinct wording on each lap).
+     * - If the driver improves that corner by >= 95 ms (or cures it), praise once and rotate immediately!
+     * - After 2 consecutive cues on the same corner, put it on a 3-lap assimilation rest and rotate
+     *   to the driver's #2 or #3 corner (or stay silent for 3 laps if no other corner loses time).
+     *
+     * @param  array<int, array<string, mixed>>  $rankedCandidates
+     * @param  array<string, mixed>  $memory
+     * @return array{0: array<string, mixed>|null, 1: int, 2: bool, 3: string|null}
+     */
+    private function selectCandidateWithRotation(
+        array $rankedCandidates,
+        array &$memory,
+        int $currentLapNumber,
+        string $cornerNamingMode
+    ): array {
+        $prevFocusTurn = (int) ($memory['focus_turn'] ?? 0);
+        $prevFocusName = (string) ($memory['focus_name'] ?? '');
+        $prevFocusDir = (int) ($memory['focus_dir'] ?? -1);
+        $exposures = (int) ($memory['exposures'] ?? 0);
+        $lastLossMs = (int) ($memory['last_loss_ms'] ?? 0);
+        $lastEvalLap = (int) ($memory['last_eval_lap'] ?? 0);
+        $cooldowns = is_array($memory['cooldowns'] ?? null) ? $memory['cooldowns'] : [];
+        $variants = is_array($memory['variants'] ?? null) ? $memory['variants'] : [];
+        $praiseText = null;
+
+        $byTurn = [];
+        foreach ($rankedCandidates as $c) {
+            $byTurn[(int) $c['turn']] = $c;
+        }
+
+        $isNewLap = $currentLapNumber > 0 && $currentLapNumber > $lastEvalLap;
+
+        if ($isNewLap && $prevFocusTurn > 0) {
+            $currForPrev = $byTurn[$prevFocusTurn] ?? null;
+            $improvedMeaningfully = $currForPrev === null
+                || ($lastLossMs > 0 && ((int) $currForPrev['latest_loss_ms']) <= ($lastLossMs - 95));
+
+            if ($improvedMeaningfully) {
+                $cooldowns[(string) $prevFocusTurn] = $currentLapNumber + 3;
+                $label = $this->formatCornerLabel($prevFocusTurn, $prevFocusName, $prevFocusDir, $cornerNamingMode, false);
+                $praiseText = "Buena mejora en {$label}, ganaste ritmo ahí.";
+                $prevFocusTurn = 0;
+                $exposures = 0;
+            } elseif ($exposures >= 2) {
+                // Already delivered 2 cues on this corner -> rest 3 laps for driver assimilation!
+                $cooldowns[(string) $prevFocusTurn] = $currentLapNumber + 3;
+                $prevFocusTurn = 0;
+                $exposures = 0;
             }
         }
 
-        return [$bestCandidate, $maxCleanPasses];
+        if ($rankedCandidates === []) {
+            if ($currentLapNumber > 0) {
+                $memory['last_eval_lap'] = $currentLapNumber;
+            }
+            $memory['cooldowns'] = $cooldowns;
+
+            return [null, 0, false, $praiseText];
+        }
+
+        // Pick highest-priority candidate not currently in assimilation cooldown
+        $chosen = null;
+        foreach ($rankedCandidates as $cand) {
+            $tKey = (string) $cand['turn'];
+            $untilLap = (int) ($cooldowns[$tKey] ?? 0);
+            if ($currentLapNumber <= 0 || $currentLapNumber > $untilLap) {
+                $chosen = $cand;
+                break;
+            }
+        }
+
+        if ($chosen === null) {
+            // All chronic corners are currently in their 3-lap assimilation silence window!
+            $memory['focus_turn'] = 0;
+            $memory['exposures'] = 0;
+            $memory['last_eval_lap'] = $currentLapNumber;
+            $memory['cooldowns'] = $cooldowns;
+
+            return [null, 0, true, $praiseText];
+        }
+
+        $chosenTurn = (int) $chosen['turn'];
+        $tKey = (string) $chosenTurn;
+
+        if ($chosenTurn === $prevFocusTurn) {
+            if ($isNewLap) {
+                $exposures++;
+                $variants[$tKey] = (((int) ($variants[$tKey] ?? 0)) + 1) % 4;
+            }
+            $variantIdx = (int) ($variants[$tKey] ?? 0);
+        } else {
+            $exposures = 1;
+            $variantIdx = array_key_exists($tKey, $variants)
+                ? ((((int) $variants[$tKey]) + 1) % 4)
+                : 0;
+            $variants[$tKey] = $variantIdx;
+        }
+
+        $memory = [
+            'focus_turn' => $chosenTurn,
+            'focus_name' => $chosen['name'],
+            'focus_dir' => $chosen['turn_dir'],
+            'exposures' => $exposures,
+            'last_loss_ms' => (int) $chosen['latest_loss_ms'],
+            'last_eval_lap' => $currentLapNumber > 0 ? $currentLapNumber : $lastEvalLap,
+            'cooldowns' => $cooldowns,
+            'variants' => $variants,
+        ];
+
+        return [$chosen, $variantIdx, false, $praiseText];
+    }
+
+    /**
+     * Place the pre-corner voice trigger ~3.7 seconds ahead of braking based on real approach speed,
+     * while clamping strictly AFTER the preceding corner's exit so we never speak mid-previous-corner!
+     *
+     * @param  array<string, mixed>  $bottleneck
+     */
+    private function computeSafePreBrakePct(Track $track, array $bottleneck): float
+    {
+        $brakePct = (float) ($bottleneck['brake_pct'] ?? 0.0);
+        $trackMeters = max(1200.0, $track->length_km * 1000.0);
+        $approachSpeedMs = max(32.0, min(78.0, (float) ($bottleneck['approach_speed_ms'] ?? 56.0)));
+
+        // ~3.7 seconds gives ~1.0s to finish speaking + ~2.7s visual setup before the brake marker
+        $leadMeters = max(145.0, min(285.0, $approachSpeedMs * 3.7));
+        $leadPct = $leadMeters / $trackMeters;
+
+        // Guard: never fire before the exit of the immediately preceding corner on track!
+        $corners = is_array($track->corners) ? $track->corners : [];
+        if (count($corners) >= 2) {
+            $smallestPrevGap = 1.0;
+            foreach ($corners as $c) {
+                if ((int) ($c['turn'] ?? 0) === (int) $bottleneck['turn']) {
+                    continue;
+                }
+                $prevExit = (float) ($c['exit_pct'] ?? 0.0);
+                $gap = $this->normalizer->arcDistance($prevExit, $brakePct);
+                if ($gap > 0.005 && $gap < $smallestPrevGap) {
+                    $smallestPrevGap = $gap;
+                }
+            }
+
+            if ($smallestPrevGap < 0.35) {
+                $maxSafeLead = max(0.015, $smallestPrevGap - 0.008);
+                if ($leadPct > $maxSafeLead) {
+                    $leadPct = $maxSafeLead;
+                }
+            }
+        }
+
+        return $this->normalizer->wrapPct($brakePct - $leadPct);
     }
 
     /**
@@ -544,94 +731,166 @@ class CoachDiagnosticService
     }
 
     /**
-     * Telegraphic F1/GT3 race-engineer callouts: concrete, actionable, and ultra-concise (6-10 words).
+     * Format the corner reference according to user preference ('number', 'name', or 'both'),
+     * including a left/right direction hint when helpful so the driver never doubts which turn is meant.
+     */
+    private function formatCornerLabel(
+        int $turnNum,
+        string $rawName,
+        int $turnDir,
+        string $mode,
+        bool $includeDirection = true
+    ): string {
+        $cleanName = trim($rawName);
+        $isGenericNumber = $cleanName === '' || (bool) preg_match('/^curva\s+\d+$/i', $cleanName);
+        $dirPhrase = $includeDirection ? ($turnDir > 0 ? ' a izquierdas' : ' a derechas') : '';
+
+        return match ($mode) {
+            'number' => "Curva {$turnNum}{$dirPhrase}",
+            'name' => $isGenericNumber ? "Curva {$turnNum}{$dirPhrase}" : $cleanName,
+            default => ($isGenericNumber || stripos($cleanName, "curva {$turnNum}") !== false)
+                ? "{$cleanName}{$dirPhrase}"
+                : "Curva {$turnNum}, {$cleanName}",
+        };
+    }
+
+    /**
+     * Varied, data-rich F1/GT3 race-engineer callouts (4 distinct phrasings per root cause)
+     * so consecutive reminders never sound like a repetitive recorded parrot.
      *
      * @param  array<string, mixed>  $b
-     * @return array{0: string, 1: string}
      */
-    private function translateHabitToNaturalSpeech(string $callsign, array $b): array
-    {
-        $turnName = (string) $b['name'];
-        $metersBrake = max(5, min(25, (int) (round(abs((float) $b['avg_early_brake_m']) / 5) * 5)));
-        $outsideSide = ((int) ($b['turn_dir'] ?? -1)) > 0 ? 'derecha' : 'izquierda';
-        $insideSide = ((int) ($b['turn_dir'] ?? -1)) > 0 ? 'izquierdo' : 'derecho';
+    private function buildVariedPreCornerCallout(
+        string $callsign,
+        array $b,
+        string $cornerNamingMode,
+        int $variantIdx
+    ): string {
+        $turnNum = (int) ($b['turn'] ?? 1);
+        $turnDir = (int) ($b['turn_dir'] ?? -1);
+        $cornerLabel = $this->formatCornerLabel($turnNum, (string) ($b['name'] ?? ''), $turnDir, $cornerNamingMode, $variantIdx % 2 === 0);
+
+        $metersBrake = max(5, min(25, (int) (round(abs((float) ($b['avg_early_brake_m'] ?? 10.0)) / 5) * 5)));
+        $apexLossKmh = max(3, (int) round(abs((float) ($b['avg_apex_speed_delta_kmh'] ?? 5.0))));
+        $exitLossKmh = max(3, (int) round(abs((float) ($b['avg_exit_speed_delta_kmh'] ?? 5.0))));
+        $absPct = max(45, (int) ($b['telemetry_breakdown']['abs_active_pct'] ?? 60));
+        $outsideSide = $turnDir > 0 ? 'derecha' : 'izquierda';
+        $insideSide = $turnDir > 0 ? 'izquierdo' : 'derecho';
         $targetGearWord = $this->gearWord((int) ($b['target_gear'] ?? 0));
         $gearSuffix = ((int) ($b['gear_delta'] ?? 0) !== 0 && $targetGearWord !== '') ? ", en {$targetGearWord}" : '';
 
-        return match ($b['primary_issue']) {
+        $options = match ($b['primary_issue']) {
             'abs_abuse' => [
-                "{$callsign}, {$turnName}: menos pico de freno, salta mucho ABS{$gearSuffix}.",
-                'Roza el umbral sin clavar ABS.',
+                "{$callsign}, {$cornerLabel}: menos pico de freno, salta mucho ABS{$gearSuffix}.",
+                "{$callsign}, en {$cornerLabel} llevas el ABS al {$absPct} por ciento; alivia presión inicial.",
+                "{$callsign}, {$cornerLabel}: frena un punto más suave para no saturar el ABS.",
+                "{$callsign}, cuida el pedal en {$cornerLabel}, roza el umbral sin clavar ABS.",
             ],
             'narrow_entry' => [
-                "{$callsign}, {$turnName}: ábrete bien a la {$outsideSide} al entrar{$gearSuffix}.",
-                'Usa todo el ancho exterior para girar.',
+                "{$callsign}, {$cornerLabel}: ábrete bien a la {$outsideSide} al entrar{$gearSuffix}.",
+                "{$callsign}, en {$cornerLabel} te cierras pronto; busca todo el piano exterior antes de girar.",
+                "{$callsign}, prepara {$cornerLabel} pegado a la {$outsideSide} para ganar ángulo.",
+                "{$callsign}, {$cornerLabel}: usa cada centímetro exterior en la frenada.",
             ],
             'abrupt_turn_in' => [
-                "{$callsign}, {$turnName}: mete volante más progresivo al girar{$gearSuffix}.",
-                'Manos suaves para asentar el morro.',
+                "{$callsign}, {$cornerLabel}: mete volante más progresivo al girar{$gearSuffix}.",
+                "{$callsign}, manos más suaves entrando a {$cornerLabel}, no tires el morro de golpe.",
+                "{$callsign}, en {$cornerLabel} carga el apoyo delantero con más calma al iniciar el giro.",
+                "{$callsign}, {$cornerLabel}: entrada más fina de dirección para asentar el tren delantero.",
             ],
             'early_apex' => [
-                "{$callsign}, {$turnName}: aguanta por fuera y retrasa el giro{$gearSuffix}.",
-                'Vértice más tarde para salir recto.',
+                "{$callsign}, {$cornerLabel}: aguanta por fuera y retrasa el giro{$gearSuffix}.",
+                "{$callsign}, te tiras muy pronto al interior en {$cornerLabel}; atrasa el vértice.",
+                "{$callsign}, paciencia entrando a {$cornerLabel}, espera un instante más para cerrar.",
+                "{$callsign}, {$cornerLabel}: sacrifica un metro la entrada para salir recto.",
             ],
             'abrupt_brake_release' => [
-                "{$callsign}, {$turnName}: no sueltes freno de golpe al entrar{$gearSuffix}.",
-                'Aguanta una caricia de freno hasta el vértice.',
+                "{$callsign}, {$cornerLabel}: no sueltes freno de golpe al entrar{$gearSuffix}.",
+                "{$callsign}, en {$cornerLabel} mantén una caricia de freno hasta el vértice.",
+                "{$callsign}, acompaña el giro con trail braking suave en {$cornerLabel}.",
+                "{$callsign}, {$cornerLabel}: suelta el pedal de freno más despacio para que el morro muerda.",
             ],
             'wrong_gear_low' => [
-                "{$callsign}, {$turnName}: no bajes tanto, hazla en {$targetGearWord}.",
-                'Marcha más larga para traccionar limpio.',
+                "{$callsign}, {$cornerLabel}: no bajes tanto, hazla en {$targetGearWord}.",
+                "{$callsign}, prueba {$cornerLabel} en {$targetGearWord} para que el coche corra más.",
+                "{$callsign}, aguanta {$targetGearWord} en {$cornerLabel} y ganarás tracción al salir.",
+                "{$callsign}, {$cornerLabel}: una marcha más alta, pasa en {$targetGearWord}.",
             ],
             'wrong_gear_high' => [
-                "{$callsign}, {$turnName}: baja hasta {$targetGearWord} para rotar.",
-                'Apóyate en el freno motor al girar.',
+                "{$callsign}, {$cornerLabel}: baja hasta {$targetGearWord} para rotar.",
+                "{$callsign}, en {$cornerLabel} apóyate en {$targetGearWord} para girar mejor en el vértice.",
+                "{$callsign}, mete {$targetGearWord} en {$cornerLabel}, necesitas más freno motor.",
+                "{$callsign}, {$cornerLabel}: una marcha menos, baja a {$targetGearWord}.",
             ],
             'missed_curb' => [
-                "{$callsign}, {$turnName}: muerde sin miedo el piano {$insideSide}.",
-                'Ataca el piano interior para ganar línea.',
+                "{$callsign}, {$cornerLabel}: muerde sin miedo el piano {$insideSide}.",
+                "{$callsign}, en {$cornerLabel} puedes subirte al piano {$insideSide} para acortar metros.",
+                "{$callsign}, aprovecha el piano interior en {$cornerLabel}, el coche lo traga bien.",
+                "{$callsign}, {$cornerLabel}: apóyate en el vértice sobre el piano {$insideSide}.",
             ],
             'missed_apex' => [
-                "{$callsign}, {$turnName}: cierra más la línea al piano interior{$gearSuffix}.",
-                'Un hilo de freno suave hasta el vértice.',
+                "{$callsign}, {$cornerLabel}: cierra más la línea al piano interior{$gearSuffix}.",
+                "{$callsign}, te quedas abierto en {$cornerLabel}; busca tocar el vértice interior.",
+                "{$callsign}, en {$cornerLabel} descarga un pelín de velocidad para ceñirte al interior.",
+                "{$callsign}, {$cornerLabel}: apunta bien al interior en mitad de curva.",
             ],
             'pinched_exit' => [
-                "{$callsign}, {$turnName}: prepara salida libre hacia fuera{$gearSuffix}.",
-                "Abre manos antes al piano de la {$outsideSide}.",
+                "{$callsign}, {$cornerLabel}: deja correr el coche hacia fuera al salir{$gearSuffix}.",
+                "{$callsign}, no ahogues la salida de {$cornerLabel}; abre manos hacia la {$outsideSide} y ganas {$exitLossKmh} por hora.",
+                "{$callsign}, en {$cornerLabel} aprovecha todo el piano exterior traccionando.",
+                "{$callsign}, {$cornerLabel}: libera volante antes para salir con más inercia.",
             ],
             'throttle_understeer' => [
-                "{$callsign}, {$turnName}: espera a rotar antes de dar gas.",
-                'No empujes el morro con acelerador.',
+                "{$callsign}, {$cornerLabel}: espera a que el coche rote antes de dar gas.",
+                "{$callsign}, en {$cornerLabel} abres gas demasiado pronto y empujas el morro fuera.",
+                "{$callsign}, medio segundo de paciencia con el acelerador en el vértice de {$cornerLabel}.",
+                "{$callsign}, {$cornerLabel}: deja girar el coche y luego pisa a fondo de una vez.",
             ],
             'understeer_scrub' => [
-                "{$callsign}, {$turnName}: menos volante en apoyo, arrastras morro.",
-                'Suaviza dirección en mitad de curva.',
+                "{$callsign}, {$cornerLabel}: menos volante en apoyo, arrastras morro.",
+                "{$callsign}, en {$cornerLabel} estás girando de más el volante; abre un poco manos para que agarre.",
+                "{$callsign}, no satures las delanteras con tanto ángulo en {$cornerLabel}.",
+                "{$callsign}, {$cornerLabel}: suaviza dirección en mitad de curva, te dejas {$apexLossKmh} por hora.",
             ],
             'under_driving_grip' => [
-                "{$callsign}, {$turnName}: tienes margen de goma, entra más rápido.",
-                'Confía en el apoyo, el coche aguanta más.',
+                "{$callsign}, {$cornerLabel}: tienes margen de goma, entra más rápido.",
+                "{$callsign}, el coche aguanta más apoyo lateral en {$cornerLabel}, confía en el tren delantero.",
+                "{$callsign}, en {$cornerLabel} vas por debajo del límite del neumático; deja correr más el coche.",
+                "{$callsign}, {$cornerLabel}: tienes margen de goma de sobra, suelta freno antes.",
             ],
             'early_braking' => [
-                "{$callsign}, {$turnName}: retrasa {$metersBrake} metros la frenada{$gearSuffix}.",
-                'Deja correr el coche hasta el vértice.',
+                "{$callsign}, {$cornerLabel}: retrasa {$metersBrake} metros la frenada{$gearSuffix}.",
+                "{$callsign}, frenas pronto en {$cornerLabel}; alarga la referencia unos {$metersBrake} metros.",
+                "{$callsign}, en {$cornerLabel} puedes tirarte {$metersBrake} metros más tarde a los frenos.",
+                "{$callsign}, {$cornerLabel}: aguanta el gas un instante más antes de frenar{$gearSuffix}.",
             ],
             'overslow_apex' => [
-                "{$callsign}, {$turnName}: libera freno antes al girar{$gearSuffix}.",
-                'Más velocidad mínima en el vértice.',
+                "{$callsign}, {$cornerLabel}: libera freno antes al girar{$gearSuffix}.",
+                "{$callsign}, matas demasiado la velocidad en {$cornerLabel}, te dejas {$apexLossKmh} por hora en el vértice.",
+                "{$callsign}, deja correr más el coche en el centro de {$cornerLabel}.",
+                "{$callsign}, {$cornerLabel}: menos freno al meter morro para ganar paso por curva.",
             ],
             'late_throttle' => [
-                "{$callsign}, {$turnName}: buena línea, abre gas antes.",
-                'Endereza manos y acelera decidido.',
+                "{$callsign}, {$cornerLabel}: buena línea, abre gas antes al salir.",
+                "{$callsign}, en {$cornerLabel} dudas al acelerar y pierdes {$exitLossKmh} por hora en la recta.",
+                "{$callsign}, confía en la tracción saliendo de {$cornerLabel}, pisa decidido.",
+                "{$callsign}, {$cornerLabel}: en cuanto pases el vértice, ve directo al gas.",
             ],
             'overdriving_entry' => [
-                "{$callsign}, {$turnName}: frena {$metersBrake} metros antes{$gearSuffix}.",
-                'Toca el vértice para traccionar pronto.',
+                "{$callsign}, {$cornerLabel}: frena {$metersBrake} metros antes para clavarla{$gearSuffix}.",
+                "{$callsign}, entras colado en {$cornerLabel}; adelanta {$metersBrake} metros la frenada y saldrás disparado.",
+                "{$callsign}, en {$cornerLabel} menos es más: para el coche un poco antes y prioriza salida.",
+                "{$callsign}, {$cornerLabel}: sacrifica entrada frenando {$metersBrake} metros antes.",
             ],
             default => [
-                "{$callsign}, {$turnName}: suaviza manos para ganar paso{$gearSuffix}.",
-                'Aprovecha todo el piano exterior.',
+                "{$callsign}, {$cornerLabel}: suaviza manos para ganar paso{$gearSuffix}.",
+                "{$callsign}, en {$cornerLabel} enlaza más fluido freno y giro, tienes {$apexLossKmh} por hora ahí.",
+                "{$callsign}, busca una línea más redonda en {$cornerLabel} aprovechando todo el ancho.",
+                "{$callsign}, {$cornerLabel}: deja correr el coche sin forzar dirección.",
             ],
         };
+
+        return $options[$variantIdx % count($options)];
     }
 
     private function gearWord(int $gear): string

@@ -96,6 +96,16 @@ class TelemetryLapController extends Controller
             $referenceLap?->id
         );
 
+        // Immediately pull a comparable personal/team/club lap from Garage 61 OAuth2 right on the out-lap!
+        if ($referenceLap === null && $user->autopilot_enabled && filled($user->garage61_token)) {
+            $session->avg_track_temp_c = $trackTempC;
+            $session->is_wet = $isWet;
+            $synced = $this->g61Importer->syncAutopilotForSession($session, 0);
+            if ($synced !== null) {
+                $referenceLap = $synced;
+            }
+        }
+
         $raceCtx = is_array($validated['race_context'] ?? null) ? $validated['race_context'] : [];
         $sessionType = (string) ($raceCtx['session_type'] ?? 'practice');
         $reason = (string) ($validated['reason'] ?? 'session_start');
@@ -318,22 +328,29 @@ class TelemetryLapController extends Controller
             ]);
         }
 
+        $previousPlan = is_array($session->active_coaching_plan) ? $session->active_coaching_plan : [];
+        $coachMemory = is_array($previousPlan['_coach_memory'] ?? null) ? $previousPlan['_coach_memory'] : [];
+
         // Rebuild coaching plan mid-lap from all clean corner passes (External Target OR Session Self-Reference)!
         $diagnosticResult = $this->diagnostic->buildCoachingPlan(
             $user,
             $track,
             $validated['car_name'],
             $referenceLap,
-            $session->id
+            $session->id,
+            $coachMemory,
+            0
         );
 
-        $previousPlan = is_array($session->active_coaching_plan) ? $session->active_coaching_plan : [];
         $storedPlan = $diagnosticResult['plan'] ?? $previousPlan;
         if (isset($previousPlan['_radio_flags']) && is_array($storedPlan)) {
             $storedPlan['_radio_flags'] = $previousPlan['_radio_flags'];
         }
         if (isset($previousPlan['_pending_pit']) && is_array($storedPlan)) {
             $storedPlan['_pending_pit'] = $previousPlan['_pending_pit'];
+        }
+        if ($coachMemory !== [] && is_array($storedPlan)) {
+            $storedPlan['_coach_memory'] = $coachMemory;
         }
 
         $session->update([
@@ -600,12 +617,15 @@ class TelemetryLapController extends Controller
         $avgTrackTemp = round((($session->avg_track_temp_c * $session->laps_count) + $trackTempC) / $newLapsCount, 2);
         $avgAirTemp = round((($session->avg_air_temp_c * $session->laps_count) + $airTempC) / $newLapsCount, 2);
 
+        $coachMemory = is_array($previousPlan['_coach_memory'] ?? null) ? $previousPlan['_coach_memory'] : [];
         $diagnosticResult = $this->diagnostic->buildCoachingPlan(
             $user,
             $track,
             $validated['car_name'],
             $referenceLap,
-            $session->id
+            $session->id,
+            $coachMemory,
+            (int) $validated['lap_number']
         );
 
         $avgFuelUsed = Lap::query()
@@ -654,9 +674,17 @@ class TelemetryLapController extends Controller
             );
         }
 
-        $storedPlan = $diagnosticResult['plan'] ?? $previousPlan ?? [];
+        $inAssimilation = ! empty($diagnosticResult['in_assimilation']);
+        if ($inAssimilation) {
+            $storedPlan = [];
+        } else {
+            $storedPlan = $diagnosticResult['plan'] ?? $previousPlan ?? [];
+        }
         if ($radioFlags !== []) {
             $storedPlan['_radio_flags'] = $radioFlags;
+        }
+        if ($coachMemory !== []) {
+            $storedPlan['_coach_memory'] = $coachMemory;
         }
         if ($pendingPit !== null) {
             $storedPlan['_pending_pit'] = $pendingPit;
@@ -698,6 +726,7 @@ class TelemetryLapController extends Controller
             'optimal_lap_time_ms' => $optimalLapMs,
             'clean_laps_window' => $diagnosticResult['clean_laps_count'],
             'coaching_plan' => $diagnosticResult['plan'],
+            'clear_coaching_plan' => $inAssimilation,
             'radio_callouts' => $radioCallouts,
             'pit_commands' => $pitCommands,
         ], 201);

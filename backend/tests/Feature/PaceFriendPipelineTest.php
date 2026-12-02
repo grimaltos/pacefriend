@@ -758,6 +758,231 @@ class PaceFriendPipelineTest extends TestCase
         $this->assertStringContainsString('250 metros', $hzResp->json('radio_callouts.0.text'));
     }
 
+    public function test_anti_repetition_corner_rotation_configurable_corner_naming_and_g61_community_pool_seeding(): void
+    {
+        $user = User::factory()->create([
+            'name' => 'Vicent Grimaltos',
+            'driver_callsign' => 'Vicent',
+            'preferences' => [
+                'min_clean_laps' => 2,
+                'corner_naming_mode' => 'number', // Pure corner numbers ("Curva 1", NOT "La Source")
+            ],
+        ]);
+        $token = $user->createToken('Rig')->plainTextToken;
+
+        // Build samples losing ~450ms in Turn 1 (La Source) AND ~260ms in Turn 5 (Les Combes)
+        $buildTwoBottleneckSamples = function (): array {
+            $samples = $this->buildDriverEarlyBrakingSamples(141800);
+            $elapsedMs = 0.0;
+            $stepMeters = 7004.0 / count($samples);
+            foreach ($samples as &$s) {
+                if ($s['pct'] >= 0.278 && $s['pct'] <= 0.315) {
+                    $s['speed'] = 30.5; // #2 bottleneck (~210ms loss, smaller than Turn 1's ~420ms loss)
+                }
+                $s['t_ms'] = (int) round($elapsedMs);
+                $elapsedMs += ($stepMeters / max(5.0, (float) $s['speed'])) * 1000.0;
+            }
+            unset($s);
+
+            return $samples;
+        };
+
+        // Lap 1 (clean = 1 -> plan null)
+        $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 81001,
+                'sub_session_id' => 81002,
+                'lap_number' => 1,
+                'lap_time_ms' => 140800,
+                'is_clean' => true,
+                'track_temp_c' => 21.5,
+                'air_temp_c' => 17.0,
+                'samples' => $buildTwoBottleneckSamples(),
+            ])->assertCreated();
+
+        // Lap 2 -> 1st cue on Turn 1: single trigger only, named strictly by number ("Curva 1")
+        $lap2 = $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 81001,
+                'sub_session_id' => 81002,
+                'lap_number' => 2,
+                'lap_time_ms' => 140800,
+                'is_clean' => true,
+                'track_temp_c' => 21.5,
+                'air_temp_c' => 17.0,
+                'samples' => $buildTwoBottleneckSamples(),
+            ])->assertCreated();
+
+        $plan2 = $lap2->json('coaching_plan');
+        $this->assertNotNull($plan2);
+        $this->assertSame(1, $plan2['focus_turn']);
+        $this->assertCount(1, $plan2['triggers'], 'Must emit only 1 pre-corner trigger (no exit double-chatter)');
+        $this->assertSame(2, $plan2['max_fires']);
+        $textLap2 = $plan2['triggers'][0]['text'];
+        $this->assertStringContainsString('Curva 1', $textLap2);
+        $this->assertStringNotContainsString('La Source', $textLap2);
+
+        // Switch user preference to 'name' -> Lap 3 (2nd cue on Turn 1) uses DIFFERENT wording AND corner name!
+        $prefs = $user->preferences;
+        $prefs['corner_naming_mode'] = 'name';
+        $user->forceFill(['preferences' => $prefs])->save();
+        $this->app['auth']->forgetGuards();
+
+        $lap3 = $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 81001,
+                'sub_session_id' => 81002,
+                'lap_number' => 3,
+                'lap_time_ms' => 140800,
+                'is_clean' => true,
+                'track_temp_c' => 21.5,
+                'air_temp_c' => 17.0,
+                'samples' => $buildTwoBottleneckSamples(),
+            ])->assertCreated();
+
+        $plan3 = $lap3->json('coaching_plan');
+        $this->assertSame(1, $plan3['focus_turn']);
+        $textLap3 = $plan3['triggers'][0]['text'];
+        $this->assertNotSame($textLap2, $textLap3, 'Second reminder must use a fresh phrasing variant');
+        $this->assertStringContainsString('La Source', $textLap3);
+        $this->assertStringNotContainsString('Curva 1', $textLap3);
+
+        // Lap 4 -> Turn 1 has hit its 2-lap cap! Engineer MUST rotate automatically to Turn 5 (Les Combes)!
+        $lap4 = $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 81001,
+                'sub_session_id' => 81002,
+                'lap_number' => 4,
+                'lap_time_ms' => 140800,
+                'is_clean' => true,
+                'track_temp_c' => 21.5,
+                'air_temp_c' => 17.0,
+                'samples' => $buildTwoBottleneckSamples(),
+            ])->assertCreated();
+
+        $plan4 = $lap4->json('coaching_plan');
+        $this->assertNotNull($plan4);
+        $this->assertSame(5, $plan4['focus_turn'], 'After 2 cues on Turn 1, coach must rotate to #2 bottleneck (Turn 5)');
+
+        // Lap 5 (2nd cue on Turn 5) -> Lap 6 (both Turn 1 & Turn 5 in assimilation rest -> quiet radio!)
+        $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 81001,
+                'sub_session_id' => 81002,
+                'lap_number' => 5,
+                'lap_time_ms' => 141800,
+                'is_clean' => true,
+                'track_temp_c' => 21.5,
+                'air_temp_c' => 17.0,
+                'samples' => $buildTwoBottleneckSamples(),
+            ])->assertCreated();
+
+        $lap6 = $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 81001,
+                'sub_session_id' => 81002,
+                'lap_number' => 6,
+                'lap_time_ms' => 141800,
+                'is_clean' => true,
+                'track_temp_c' => 21.5,
+                'air_temp_c' => 17.0,
+                'samples' => $buildTwoBottleneckSamples(),
+            ])->assertCreated();
+
+        $this->assertNull($lap6->json('coaching_plan'), 'Expected assimilation silence after 2 cues on both active corners');
+        $this->assertTrue($lap6->json('clear_coaching_plan'));
+
+        // Verify Garage 61 OAuth2 Out-Lap Briefing sync immediately pulls club lap & seeds anonymous PaceFriend pool!
+        $csvRows = ['LapDistPct,Speed,Throttle,Brake,Gear,LapCurrentLapTime'];
+        for ($i = 0; $i < 100; $i++) {
+            $tSec = round(($i / 100) * 103.5, 3);
+            $isCorner = ($i >= 16 && $i <= 21) || ($i >= 71 && $i <= 76);
+            $csvRows[] = "{$i},".($isCorner ? '32.0,0.15,0.85,2,' : '69.0,1.0,0.0,6,').$tSec;
+        }
+        Http::fake([
+            'https://garage61.net/api/v1/teams' => Http::response([
+                'items' => [['id' => 't_club', 'name' => 'Club SimRacing', 'slug' => 'club-sim', 'isOwner' => false]],
+            ], 200),
+            'https://garage61.net/api/v1/tracks' => Http::response([
+                'items' => [['id' => 55, 'name' => 'Circuit de Barcelona-Catalunya', 'variant' => 'Grand Prix', 'platform' => 'iracing']],
+            ], 200),
+            'https://garage61.net/api/v1/cars' => Http::response([
+                'items' => [['id' => 99, 'name' => 'Porsche 911 GT3 R (992)', 'platform' => 'iracing']],
+            ], 200),
+            'https://garage61.net/api/v1/laps*' => function ($req) use ($csvRows) {
+                if (str_ends_with($req->url(), '/csv')) {
+                    return Http::response(implode("\n", $csvRows), 200);
+                }
+                if (str_contains($req->url(), '/laps/01J8BARCA_CLUB')) {
+                    return Http::response([
+                        'id' => '01J8BARCA_CLUB',
+                        'lapTime' => 103.520,
+                        'trackTemp' => 27.0,
+                        'airTemp' => 20.0,
+                        'track' => ['name' => 'Circuit de Barcelona-Catalunya - Grand Prix'],
+                        'car' => ['name' => 'Porsche 911 GT3 R (992)'],
+                        'driver' => ['nickName' => 'AmigoClubG61'],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'items' => [[
+                        'id' => '01J8BARCA_CLUB',
+                        'lapTime' => 103.520,
+                        'trackTemp' => 27.0,
+                        'clean' => true,
+                        'canViewTelemetry' => true,
+                    ]],
+                ], 200);
+            },
+        ]);
+
+        $user->forceFill([
+            'garage61_token' => 'oauth_live_tok',
+            'garage61_auth_type' => 'oauth',
+            'autopilot_enabled' => true,
+        ])->save();
+        $this->app['auth']->forgetGuards();
+
+        $outLapBrief = $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson('/api/v1/telemetry/briefing', [
+                'track_slug' => 'barcelona-gp',
+                'track_name' => 'Circuit de Barcelona-Catalunya - Grand Prix',
+                'track_length_km' => 4.657,
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 82001,
+                'sub_session_id' => 82002,
+                'track_temp_c' => 27.2,
+                'air_temp_c' => 20.0,
+                'is_wet' => false,
+                'reason' => 'session_start',
+            ]);
+        $outLapBrief->assertOk();
+        $this->assertNotNull($outLapBrief->json('matched_reference_lap_id'), 'Out-lap briefing must pull club G61 lap immediately');
+
+        // And verify it ALSO seeded PaceFriend's global anonymized community pool (driver_name === null)!
+        $barca = Track::query()->where('slug', 'barcelona-gp')->firstOrFail();
+        $seededComm = ReferenceLap::query()
+            ->where('track_id', $barca->id)
+            ->where('source', 'pacefriend_community')
+            ->firstOrFail();
+        $this->assertNull($seededComm->user_id);
+        $this->assertNull($seededComm->driver_name);
+        $this->assertSame(103520, $seededComm->lap_time_ms);
+    }
+
     /**
      * Build synthetic 250-sample telemetry for a 3-corner circuit with configurable Friction Circle lateral G.
      *

@@ -27,6 +27,7 @@ const radioForm = useForm({
     pit_wall_fx: radioDefaults.pit_wall_fx ?? true,
     finish_callout_mode: radioDefaults.finish_callout_mode || 'full',
     sector_callout_mode: radioDefaults.sector_callout_mode || 'improvements',
+    corner_naming_mode: radioDefaults.corner_naming_mode || 'both',
     min_clean_laps: radioDefaults.min_clean_laps || 3,
     fuel_alerts: radioDefaults.fuel_alerts ?? true,
     tyre_temp_alerts: radioDefaults.tyre_temp_alerts ?? true,
@@ -175,13 +176,22 @@ function revoke(id) {
             <p v-if="previewError" class="mb-4 text-xs text-rose-400">{{ previewError }}</p>
 
             <form @submit.prevent="saveRadio" class="space-y-6">
-                <div class="grid md:grid-cols-2 lg:grid-cols-5 gap-4">
+                <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
                     <div>
                         <label class="block text-xs font-medium text-zinc-300 mb-1">Voz del Ingeniero (Edge Neural)</label>
                         <select v-model="radioForm.voice_id" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500">
                             <option v-for="(label, id) in voiceCatalog" :key="id" :value="id">
                                 {{ label }}
                             </option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-medium text-zinc-300 mb-1">¿Cómo referirse a las curvas?</label>
+                        <select v-model="radioForm.corner_naming_mode" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500">
+                            <option value="both">Número + Nombre (“Curva 5, Les Combes”)</option>
+                            <option value="number">Solo por Número (“Curva 5 a derechas”)</option>
+                            <option value="name">Solo por Nombre (“Les Combes”)</option>
                         </select>
                     </div>
 
@@ -213,7 +223,7 @@ function revoke(id) {
                     </div>
 
                     <div>
-                        <label class="block text-xs font-medium text-zinc-300 mb-1">Pasadas limpias por parcial</label>
+                        <label class="block text-xs font-medium text-zinc-300 mb-1">Pasadas limpias antes de aconsejar</label>
                         <select v-model.number="radioForm.min_clean_laps" class="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500">
                             <option :value="2">2 pasadas limpias (Rápido)</option>
                             <option :value="3">3 pasadas limpias (Recomendado)</option>

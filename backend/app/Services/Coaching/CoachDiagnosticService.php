@@ -15,6 +15,7 @@ class CoachDiagnosticService
         private readonly TelemetryNormalizerService $normalizer,
         private readonly VoiceSynthesisManager $voiceManager,
         private readonly CommunityKnowledgeService $communityKnowledge,
+        private readonly DriverEngineerProfileService $driverProfile,
     ) {}
 
     /**
@@ -65,6 +66,7 @@ class CoachDiagnosticService
             ->all();
 
         $referenceMode = $referenceLap !== null ? 'external_target' : 'session_self';
+        $lowAffinityIssues = $this->driverProfile->lowAffinityIssues($user);
 
         [$rankedCandidates, $maxCleanPasses] = $this->detectRankedBottlenecks(
             $recentLaps,
@@ -72,7 +74,8 @@ class CoachDiagnosticService
             $carName,
             $referenceLap,
             $windowSize,
-            $minPasses
+            $minPasses,
+            $lowAffinityIssues
         );
 
         if ($maxCleanPasses < $minPasses) {
@@ -155,6 +158,7 @@ class CoachDiagnosticService
 
     /**
      * @param  array<int, Lap>  $recentLaps
+     * @param  array<string, true>  $lowAffinityIssues
      * @return array{0: array<int, array<string, mixed>>, 1: int}
      */
     private function detectRankedBottlenecks(
@@ -163,7 +167,8 @@ class CoachDiagnosticService
         string $carName,
         ?ReferenceLap $referenceLap,
         int $windowSize,
-        int $minChronicCount
+        int $minChronicCount,
+        array $lowAffinityIssues = []
     ): array {
         // Collect raw clean passes per turn & discover peak session lateral G for Friction Circle check
         $rawCleanByTurn = [];
@@ -373,6 +378,10 @@ class CoachDiagnosticService
                 $avgGearDelta,
                 $missedCurbRatio
             );
+
+            if (isset($lowAffinityIssues[$primaryIssue])) {
+                $primaryIssue = $this->reframeLowAffinityIssue($primaryIssue);
+            }
 
             $candidates[] = [
                 'turn' => (int) $turn,
@@ -705,6 +714,22 @@ class CoachDiagnosticService
         }
 
         return 'minimum_speed';
+    }
+
+    /**
+     * When a driver's personal history shows that a specific aggressive cue (e.g. "brake later" or
+     * "attack the inside kerb") repeatedly makes them overshoot or trigger incidents, reframe the
+     * coaching angle to a smoother, safer technique that achieves the same corner gain.
+     */
+    private function reframeLowAffinityIssue(string $issue): string
+    {
+        return match ($issue) {
+            'early_braking' => 'overslow_apex',
+            'missed_curb' => 'missed_apex',
+            'late_throttle' => 'pinched_exit',
+            'under_driving_grip' => 'minimum_speed',
+            default => 'minimum_speed',
+        };
     }
 
     /**

@@ -1270,4 +1270,300 @@ class PaceFriendPipelineTest extends TestCase
 
         return $samples;
     }
+
+    public function test_drying_track_rival_dossier_catch_math_live_setup_and_adaptive_driver_dna(): void
+    {
+        $user = User::factory()->create([
+            'name' => 'Vicent Grimaltos',
+            'driver_callsign' => 'Vicent',
+            'garage61_token' => 'g61-personal-oauth-token',
+            'garage61_auth_type' => 'oauth',
+            'preferences' => [
+                'min_clean_laps' => 2,
+                'corner_naming_mode' => 'both',
+            ],
+        ]);
+        $token = $user->createToken('race-dna-test')->plainTextToken;
+        $headers = ['Authorization' => "Bearer {$token}"];
+
+        // 1. Race Lap 1: Wet start (wetness level 5) -> Lap 2: Track dries to level 2 despite weather_declared_wet = true!
+        $lap1Resp = $this->postJson('/api/v1/telemetry/lap', [
+            'track_slug' => 'spa-up',
+            'track_name' => 'Circuit de Spa-Francorchamps',
+            'track_length_km' => 7.004,
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'session_id' => 99100,
+            'sub_session_id' => 99101,
+            'lap_number' => 1,
+            'lap_time_ms' => 141200,
+            'is_clean' => true,
+            'track_temp_c' => 24.0,
+            'air_temp_c' => 19.0,
+            'is_wet' => true,
+            'fuel_level_l' => 42.0,
+            'fuel_used_l' => 3.25,
+            'samples' => $this->buildHighGripSamplesWithAbs(141200, false),
+            'race_context' => [
+                'session_type' => 'race',
+                'class_position' => 3,
+                'laps_remain' => 6,
+                'track_wetness_level' => 5,
+                'weather_declared_wet' => true,
+                'precipitation' => 0.0,
+                'player_compound' => 0,
+            ],
+        ], $headers)->assertCreated();
+
+        // Lap 2: Track has dried (is_wet = false, track_wetness_level = 2, weather_declared_wet STILL true!)
+        // + Rival ahead Marco Rossi (C 1.38, 2 off-tracks, fuel-only pit stop, weak S2)
+        // + Catch math: gap 2.0s, catching 0.8s/lap with 5 laps left -> WILL catch before checkered!
+        // + Live CarSetup BrakeBias 56.4% with heavy ABS saturation in >= 2 corners!
+        $lap2Resp = $this->postJson('/api/v1/telemetry/lap', [
+            'track_slug' => 'spa-up',
+            'track_name' => 'Circuit de Spa-Francorchamps',
+            'track_length_km' => 7.004,
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'session_id' => 99100,
+            'sub_session_id' => 99101,
+            'lap_number' => 2,
+            'lap_time_ms' => 139000,
+            'is_clean' => true,
+            'track_temp_c' => 25.0,
+            'air_temp_c' => 19.5,
+            'is_wet' => false,
+            'fuel_level_l' => 38.75,
+            'fuel_used_l' => 3.25,
+            'samples' => $this->buildHighGripSamplesWithAbs(139000, true),
+            'race_context' => [
+                'session_type' => 'race',
+                'class_position' => 3,
+                'laps_remain' => 5,
+                'gap_ahead_s' => 2.0,
+                'ahead_last_lap_ms' => 139800,
+                'gap_behind_s' => 3.8,
+                'behind_last_lap_ms' => 139600,
+                'track_wetness_level' => 2,
+                'weather_declared_wet' => true,
+                'precipitation' => 0.0,
+                'player_compound' => 0,
+                'setup' => [
+                    'brake_bias_pct' => 56.4,
+                    'abs_level' => 4,
+                    'tc_level' => 3,
+                    'wing_setting' => '5 deg',
+                ],
+                'ahead_rival' => [
+                    'car_idx' => 4,
+                    'driver_name' => 'Marco Rossi',
+                    'car_number' => '46',
+                    'irating' => 2180,
+                    'lic_string' => 'C 1.38',
+                    'car_name' => 'Ferrari 296 GT3',
+                    'off_tracks' => 2,
+                    'stint_laps' => 1,
+                    'last_pit_stop_s' => 7.4,
+                    'changed_tyres' => false,
+                    'sector_ms' => [0, 0, 0, 0, 0, 0],
+                ],
+                'behind_rival' => [
+                    'car_idx' => 7,
+                    'driver_name' => 'Lukas Weber',
+                    'irating' => 2400,
+                    'lic_string' => 'A 3.50',
+                ],
+            ],
+        ], $headers)->assertCreated();
+
+        $lap2Speech = implode(' | ', array_column($lap2Resp->json('radio_callouts'), 'text'));
+        $this->assertStringContainsString('El carril ya está completamente seco', $lap2Speech);
+        $this->assertStringContainsString('Rossi', $lap2Speech);
+        $this->assertStringContainsString('licencia C 1.38', $lap2Speech);
+        $this->assertStringContainsString('se ha salido 2 veces', $lap2Speech);
+        $this->assertStringContainsString('sin cambiar ruedas', $lap2Speech);
+        $this->assertStringContainsString('sí llegas', $lap2Speech);
+        $this->assertStringContainsString('reparto de frenada adelantado en 56,4', $lap2Speech);
+
+        // 2. Verify Unreachable Ahead Rival ("no llegamos salvo error suyo") + Safe Cushion Behind
+        $lap5Resp = $this->postJson('/api/v1/telemetry/lap', [
+            'track_slug' => 'spa-up',
+            'track_name' => 'Circuit de Spa-Francorchamps',
+            'track_length_km' => 7.004,
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'session_id' => 99100,
+            'sub_session_id' => 99101,
+            'lap_number' => 5,
+            'lap_time_ms' => 139000,
+            'is_clean' => true,
+            'track_temp_c' => 25.5,
+            'air_temp_c' => 20.0,
+            'is_wet' => false,
+            'fuel_level_l' => 32.25,
+            'fuel_used_l' => 3.25,
+            'samples' => $this->buildHighGripSamplesWithAbs(139000, false),
+            'race_context' => [
+                'session_type' => 'race',
+                'class_position' => 2,
+                'laps_remain' => 3,
+                'gap_ahead_s' => 4.2,
+                'ahead_last_lap_ms' => 139600, // 0.6s/lap gain -> 7 laps needed vs 3 remaining -> unreachable!
+                'gap_behind_s' => 3.5,
+                'behind_last_lap_ms' => 138400, // Behind gaining 0.6s/lap -> needs 5.8 laps vs 3 remaining -> safe cushion!
+                'track_wetness_level' => 1,
+                'ahead_rival' => [
+                    'car_idx' => 9,
+                    'driver_name' => 'Pierre Laurent',
+                    'irating' => 3100,
+                    'lic_string' => 'A 4.40',
+                ],
+                'behind_rival' => [
+                    'car_idx' => 7,
+                    'driver_name' => 'Lukas Weber',
+                ],
+            ],
+        ], $headers)->assertCreated();
+
+        $lap5Speech = implode(' | ', array_column($lap5Resp->json('radio_callouts'), 'text'));
+        $this->assertStringContainsString('no llegamos salvo error suyo', $lap5Speech);
+        $this->assertStringContainsString('colchón de sobra', $lap5Speech);
+
+        // 3. Natural Voice Query about live setup & best recorded setup
+        $voiceResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'track_slug' => 'spa-up',
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'transcript' => '¿Qué reparto de frenada llevo ahora mismo?',
+            'race_context' => [
+                'track_temp_c' => 25.0,
+                'setup' => ['brake_bias_pct' => 54.8, 'tc_level' => 3, 'abs_level' => 4],
+            ],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('54,8 por ciento', $voiceResp->json('reply_text'));
+        $this->assertStringContainsString('Tu mejor vuelta aquí fue con 56,4', $voiceResp->json('reply_text'));
+
+        // 4. Adaptive Pedagogical Reframing: if 'early_braking' has backfired >= 3 times for this driver,
+        // CoachDiagnosticService reframes 'early_braking' -> 'overslow_apex' automatically!
+        $profile = \App\Models\DriverProfile::query()->where('user_id', $user->id)->firstOrFail();
+        $this->assertGreaterThanOrEqual(3, $profile->laps_analyzed);
+        $this->assertEqualsWithDelta(3.25, $profile->car_fuel_history['porsche 911 gt3 r (992)@spa-up'], 0.05);
+
+        $profile->update([
+            'issue_effectiveness' => [
+                'early_braking' => ['attempts' => 4, 'avg_delta_ms' => 110, 'incidents' => 2],
+            ],
+        ]);
+
+        // Upload an optimal reference + 2 clean practice laps with chronic early braking in Turn 1
+        $track = Track::query()->where('slug', 'spa-up')->firstOrFail();
+        $optSamples = $this->buildDriverEarlyBrakingSamples(136500);
+        // Shift optimal reference brake later at 0.982 so driver's 0.964 is +126m early_braking
+        foreach ($optSamples as &$s) {
+            if ($s['pct'] >= 0.964 && $s['pct'] < 0.982) {
+                $s['speed'] = 74.0;
+                $s['brake'] = 0.0;
+                $s['throttle'] = 1.0;
+            }
+        }
+        unset($s);
+        $normalizer = app(\App\Services\Telemetry\TelemetryNormalizerService::class);
+        ReferenceLap::query()->create([
+            'user_id' => $user->id,
+            'track_id' => $track->id,
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'source' => 'manual_upload',
+            'driver_name' => 'Target Pro',
+            'lap_time_ms' => 136500,
+            'track_temp_c' => 25.0,
+            'air_temp_c' => 20.0,
+            'is_wet' => false,
+            'normalized_points' => $normalizer->normalizeSamples($optSamples),
+            'corner_baselines' => $normalizer->extractCornerBaselines($optSamples, $track->corners ?? [], 136500, 7.004, true),
+            'sector_baselines' => $normalizer->extractSectorMetrics($optSamples, $track->effectiveSectors(), 136500, 7.004, true),
+        ]);
+
+        for ($pLap = 1; $pLap <= 2; $pLap++) {
+            $pracResp = $this->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'track_name' => 'Circuit de Spa-Francorchamps',
+                'track_length_km' => 7.004,
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 99200,
+                'sub_session_id' => 99201,
+                'lap_number' => $pLap,
+                'lap_time_ms' => 138800,
+                'is_clean' => true,
+                'track_temp_c' => 25.0,
+                'air_temp_c' => 20.0,
+                'is_wet' => false,
+                'samples' => $this->buildDriverEarlyBrakingSamples(138800),
+            ], $headers)->assertCreated();
+        }
+
+        $this->assertSame('overslow_apex', $pracResp->json('coaching_plan.primary_issue'));
+
+        // 5. Sync Personal History from Garage 61 (`GET /laps?drivers=me`) via web settings endpoint
+        $g61CsvRows = ['LapDistPct,Speed,Throttle,Brake,Gear,LapCurrentLapTime'];
+        for ($i = 0; $i < 80; $i++) {
+            $tSec = round(($i / 80) * 107.45, 3);
+            $g61CsvRows[] = "{$i},".(($i >= 25 && $i <= 30) ? '28.0,0.1,0.9,2,' : '72.0,1.0,0.0,6,').$tSec;
+        }
+        Http::fake([
+            'https://garage61.net/api/v1/laps*' => function ($req) use ($g61CsvRows) {
+                if (str_ends_with($req->url(), '/csv')) {
+                    return Http::response(implode("\n", $g61CsvRows), 200);
+                }
+                if (str_contains($req->url(), '/laps/g61_own_hist_1')) {
+                    return Http::response([
+                        'id' => 'g61_own_hist_1',
+                        'lapTime' => 107.450,
+                        'trackTemp' => 26.0,
+                        'airTemp' => 20.0,
+                        'fuelUsed' => 2.65,
+                        'track' => ['name' => 'Autodromo Nazionale Monza', 'length' => 5.793],
+                        'car' => ['name' => 'Ferrari 296 GT3'],
+                        'driver' => ['firstName' => 'Vicent', 'lastName' => 'Grimaltos'],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'items' => [[
+                        'id' => 'g61_own_hist_1',
+                        'lapTime' => 107.450,
+                        'trackTemp' => 26.0,
+                        'airTemp' => 20.0,
+                        'fuelUsed' => 2.65,
+                        'clean' => true,
+                        'canViewTelemetry' => true,
+                        'track' => ['name' => 'Autodromo Nazionale Monza', 'length' => 5793],
+                        'car' => ['name' => 'Ferrari 296 GT3'],
+                    ]],
+                ], 200);
+            },
+        ]);
+
+        $this->app['auth']->forgetGuards();
+        $this->actingAs($user, 'web')
+            ->post('/settings/garage61/sync-history')
+            ->assertRedirect();
+
+        $profile->refresh();
+        $this->assertNotNull($profile->g61_synced_at);
+        $this->assertEqualsWithDelta(2.65, $profile->car_fuel_history['ferrari 296 gt3@monza-full'], 0.05);
+    }
+
+    /**
+     * @return array<int, array<string, float|int>>
+     */
+    private function buildHighGripSamplesWithAbs(int $lapTimeMs, bool $heavyFrontAbs): array
+    {
+        $samples = $this->buildDriverEarlyBrakingSamples($lapTimeMs);
+        if ($heavyFrontAbs) {
+            foreach ($samples as &$s) {
+                if ((float) $s['brake'] >= 0.5) {
+                    $s['flags'] = 8; // FLAG_ABS_ACTIVE = 0x08 (8)
+                }
+            }
+            unset($s);
+        }
+
+        return $samples;
+    }
 }

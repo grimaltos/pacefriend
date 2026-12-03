@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Web;
 
 use App\Http\Controllers\Controller;
+use App\Models\DriverProfile;
+use App\Services\Coaching\DriverEngineerProfileService;
 use App\Services\Coaching\RadioEngineerService;
 use App\Services\Garage61\Garage61ClientService;
 use App\Services\Garage61\Garage61OAuthService;
@@ -42,6 +44,8 @@ class SettingsController extends Controller
             }
         }
 
+        $driverProfile = DriverProfile::query()->where('user_id', $user->id)->first();
+
         return Inertia::render('Settings/Edit', [
             'profile' => [
                 'name' => $user->name,
@@ -60,6 +64,12 @@ class SettingsController extends Controller
                 'autopilot_mode' => in_array($user->autopilot_mode, ['fastest', 'alien'], true) ? 'fastest' : 'progressive',
                 'autopilot_delta_ms' => $user->autopilot_delta_ms ?: 1000,
                 'radio' => $user->radioSettings(),
+                'driver_dna' => [
+                    'laps_analyzed' => $driverProfile?->laps_analyzed ?? 0,
+                    'combos_learned' => is_array($driverProfile?->car_fuel_history) ? count($driverProfile->car_fuel_history) : 0,
+                    'setups_saved' => is_array($driverProfile?->best_setups) ? count($driverProfile->best_setups) : 0,
+                    'g61_synced_at' => $driverProfile?->g61_synced_at?->diffForHumans(),
+                ],
             ],
             'voiceCatalog' => config('pacefriend.voice.edge.voices', [
                 'es-ES-AlvaroNeural' => 'Álvaro (Ingeniero · España)',
@@ -221,6 +231,25 @@ class SettingsController extends Controller
             : 'Preferencias de Autopilot guardadas.';
 
         return back()->with('success', $msg);
+    }
+
+    public function syncGarage61History(Request $request, DriverEngineerProfileService $driverEngineer): RedirectResponse
+    {
+        $user = $request->user();
+        if (blank($user->garage61_token)) {
+            return back()->with('error', 'Vincula primero tu cuenta de Garage 61 para sincronizar tu historial.');
+        }
+
+        try {
+            $stats = $driverEngineer->syncFromGarage61History($user);
+        } catch (RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with(
+            'success',
+            "Historial personal sincronizado desde Garage 61: {$stats['total_laps_scanned']} vueltas analizadas y {$stats['imported_refs']} referencias propias aprendidas por tu ingeniero."
+        );
     }
 
     public function createToken(Request $request): RedirectResponse

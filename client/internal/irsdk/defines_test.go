@@ -132,3 +132,107 @@ func BenchmarkReadFrameFromMemory(b *testing.B) {
 		_, _ = ReadFrameFromMemory(sim.mem, sim.varIndex, &frame)
 	}
 }
+
+func TestDryingTrackWetnessFixAndCarSetupRivalYAML(t *testing.T) {
+	yamlWithSetupAndRivals := `---
+WeekendInfo:
+ TrackName: spa up
+ TrackLength: 7.00 km
+ TrackDisplayName: Circuit de Spa-Francorchamps
+ SessionID: 104521
+ SubSessionID: 68912044
+DriverInfo:
+ DriverCarIdx: 0
+ Drivers:
+ - CarIdx: 0
+   UserName: Vicent Grimaltos
+   CarNumber: "14"
+   IRating: 2450
+   LicString: A 3.82
+   CarScreenName: Porsche 911 GT3 R (992)
+ - CarIdx: 1
+   UserName: Marco Rossi
+   CarNumber: "46"
+   IRating: 2180
+   LicString: C 1.38
+   CarScreenName: Ferrari 296 GT3
+CarSetup:
+ Chassis:
+  Front:
+   BrakeBias: 56.4%
+   ABS: 4
+  Rear:
+   TractionControl: 3
+   WingSetting: 5 deg
+`
+	meta := ParseSessionInfoYAML([]byte(yamlWithSetupAndRivals))
+	if meta.Setup.BrakeBiasPct != 56.4 || meta.Setup.ABSLevel != 4 || meta.Setup.TCLevel != 3 || meta.Setup.WingSetting != "5 deg" {
+		t.Fatalf("expected parsed CarSetup {56.4, 4, 3, '5 deg'}, got %+v", meta.Setup)
+	}
+	if meta.CarDriverNames[1] != "Marco Rossi" || meta.CarIRatings[1] != 2180 || meta.CarLicStrings[1] != "C 1.38" {
+		t.Fatalf("expected parsed rival metadata for CarIdx 1, got name=%q ir=%d lic=%q", meta.CarDriverNames[1], meta.CarIRatings[1], meta.CarLicStrings[1])
+	}
+
+	// Build a minimal memory block with TrackWetness, WeatherDeclaredWet, and Precipitation
+	bufLen := 48
+	numVars := 9
+	varHdrOff := HeaderSize
+	dataOff := varHdrOff + numVars*VarHeaderSize
+	mem := make([]byte, dataOff+bufLen)
+
+	binary.LittleEndian.PutUint32(mem[0:4], 2)
+	binary.LittleEndian.PutUint32(mem[4:8], StatusConnected)
+	binary.LittleEndian.PutUint32(mem[8:12], 60)
+	binary.LittleEndian.PutUint32(mem[24:28], uint32(numVars))
+	binary.LittleEndian.PutUint32(mem[28:32], uint32(varHdrOff))
+	binary.LittleEndian.PutUint32(mem[32:36], 1)
+	binary.LittleEndian.PutUint32(mem[36:40], uint32(bufLen))
+	binary.LittleEndian.PutUint32(mem[48:52], 1)
+	binary.LittleEndian.PutUint32(mem[52:56], uint32(dataOff))
+
+	putVar := func(i int, name string, vType VarType, offset int) {
+		entry := mem[varHdrOff+i*VarHeaderSize : varHdrOff+(i+1)*VarHeaderSize]
+		binary.LittleEndian.PutUint32(entry[0:4], uint32(vType))
+		binary.LittleEndian.PutUint32(entry[4:8], uint32(offset))
+		binary.LittleEndian.PutUint32(entry[8:12], 1)
+		copy(entry[16:], name+"\x00")
+	}
+	putVar(0, "Speed", VarTypeFloat, 0)
+	putVar(1, "Brake", VarTypeFloat, 4)
+	putVar(2, "Throttle", VarTypeFloat, 8)
+	putVar(3, "Lap", VarTypeInt, 12)
+	putVar(4, "LapDistPct", VarTypeFloat, 16)
+	putVar(5, "Gear", VarTypeInt, 20)
+	putVar(6, "TrackWetness", VarTypeInt, 24)
+	putVar(7, "WeatherDeclaredWet", VarTypeBool, 28)
+	putVar(8, "Precipitation", VarTypeFloat, 32)
+
+	idx, err := IndexVariables(mem, &Header{
+		Ver: 2, Status: StatusConnected, NumVars: int32(numVars),
+		VarHeaderOffset: int32(varHdrOff), NumBuf: 1, BufLen: int32(bufLen),
+	})
+	if err != nil {
+		t.Fatalf("IndexVariables failed: %v", err)
+	}
+
+	row := mem[dataOff : dataOff+bufLen]
+	// Case 1: Race Control previously declared wet (WeatherDeclaredWet = true), rain stopped (Precipitation = 0),
+	// and racing line has dried to TrackWetness = 2 (MostlyDry) -> IsWet MUST be false!
+	binary.LittleEndian.PutUint32(row[24:28], 2) // MostlyDry
+	row[28] = 1                                  // WeatherDeclaredWet stays true!
+	binary.LittleEndian.PutUint32(row[32:36], math.Float32bits(0.0))
+
+	var frame telemetry.RawFrame
+	if ok, err := ReadFrameFromMemory(mem, idx, &frame); !ok || err != nil {
+		t.Fatalf("ReadFrameFromMemory failed: ok=%v err=%v", ok, err)
+	}
+	if frame.IsWet {
+		t.Fatalf("expected IsWet=false when track dried to MostlyDry (level 2) despite WeatherDeclaredWet=true!")
+	}
+
+	// Case 2: Standing water on racing groove (TrackWetness = 4 ModeratelyWet) -> IsWet MUST be true!
+	binary.LittleEndian.PutUint32(row[24:28], 4)
+	if _, _ = ReadFrameFromMemory(mem, idx, &frame); !frame.IsWet {
+		t.Fatalf("expected IsWet=true when TrackWetness=4 (ModeratelyWet)")
+	}
+}

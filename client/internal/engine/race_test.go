@@ -200,6 +200,137 @@ func TestLocalConfigVolumeAndPTTWAVEncoding(t *testing.T) {
 	}
 }
 
+func TestRivalIntelPitTyreEspionageOffTracksAndLiveDCBrakeBias(t *testing.T) {
+	var lapMu sync.Mutex
+	var uploadedLaps []telemetry.CompletedLap
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/telemetry/lap" {
+			var req telemetry.CompletedLap
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			lapMu.Lock()
+			uploadedLaps = append(uploadedLaps, req)
+			lapMu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer srv.Close()
+
+	spk := &recordSpeaker{}
+	eval := coaching.NewEvaluator(spk)
+	pool := buffer.NewSnapshotPool(512)
+	ring := buffer.NewRingBuffer(512)
+	up := transport.NewUploader(transport.Config{BaseURL: srv.URL, APIToken: "tok"}, pool, eval, spk)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	up.Start(ctx)
+	defer up.Close()
+
+	var meta telemetry.SessionMetadata
+	meta.TrackSlug = "spa-up"
+	meta.TrackName = "Circuit de Spa-Francorchamps"
+	meta.TrackLengthKm = 7.004
+	meta.CarName = "Porsche 911 GT3 R (992)"
+	meta.DriverCarIdx = 0
+	meta.SessionTypes[0] = "race"
+	meta.Setup = telemetry.SetupSnapshot{BrakeBiasPct: 55.0, ABSLevel: 4, TCLevel: 3}
+	meta.CarDriverNames[1] = "Marco Rossi"
+	meta.CarNumbers[1] = "46"
+	meta.CarIRatings[1] = 2180
+	meta.CarLicStrings[1] = "C 1.38"
+	meta.CarScreenNames[1] = "Ferrari 296 GT3"
+
+	src := &raceMockSource{meta: meta}
+	runner := engine.NewRunner(engine.Config{SampleRateHz: 20}, src, ring, pool, eval, up)
+
+	base := telemetry.RawFrame{
+		IsOnTrack:           true,
+		PlayerCarIdx:        0,
+		PlayerClassPosition: 2,
+		HasGridArrays:       true,
+		DCBrakeBias:         56.4, // Live steering-wheel adjustment overrides YAML 55.0!
+	}
+	base.CarIdxClassPosition[0] = 2
+	base.CarIdxTrackSurface[0] = 3
+	base.CarIdxClassPosition[1] = 1
+	base.CarIdxEstTime[0] = 20.0
+	base.CarIdxEstTime[1] = 21.6
+	base.CarIdxLastLapTime[1] = 138.4
+
+	// Simulate Rival #1 going OffTrack once (surface=0 at step=1 -> back on track=3)
+	// and making a short 6s fuel-only pit stop (surface=1 InPitStall from step=5..8 -> ChangedTyres=false!)
+	for step := 0; step < 30; step++ {
+		f := base
+		f.SessionTimeSec = 10.0 + float64(step)*2.0
+		f.Sample = telemetry.Sample{
+			Lap:        1,
+			LapDistPct: float32(step) / 30.0,
+			Speed:      60.0,
+			Gear:       4,
+		}
+		f.CarIdxLap[1] = 1
+		f.CarIdxLapDistPct[0] = f.Sample.LapDistPct
+		f.CarIdxLapDistPct[1] = f.Sample.LapDistPct + 0.01
+		switch {
+		case step == 1:
+			f.CarIdxTrackSurface[1] = 0 // OffTrack!
+		case step >= 5 && step <= 8:
+			f.CarIdxOnPitRoad[1] = true
+			f.CarIdxTrackSurface[1] = 1  // InPitStall for 6 seconds (fuel only, < 13s!)
+			f.CarIdxLapDistPct[1] = 0.02 // Stationary in pit stall!
+		default:
+			f.CarIdxTrackSurface[1] = 3
+		}
+		runner.ProcessFrame(time.Now(), &f)
+	}
+
+	// Cross start/finish into Lap 2 (>0.85 -> <0.15 with >= 25 samples) to trigger lap upload with RaceContext
+	nearLine := base
+	nearLine.SessionTimeSec = 148.0
+	nearLine.Sample = telemetry.Sample{Lap: 1, LapDistPct: 0.96, Speed: 65.0, Gear: 5}
+	nearLine.CarIdxLapDistPct[0] = 0.96
+	nearLine.CarIdxLapDistPct[1] = 0.97
+	nearLine.CarIdxTrackSurface[1] = 3
+	runner.ProcessFrame(time.Now(), &nearLine)
+
+	cross := base
+	cross.SessionTimeSec = 150.0
+	cross.LapLastLapTimeSec = 140.0
+	cross.Sample = telemetry.Sample{Lap: 2, LapDistPct: 0.01, Speed: 65.0, Gear: 5}
+	cross.CarIdxLapDistPct[0] = 0.01
+	cross.CarIdxLapDistPct[1] = 0.02
+	cross.CarIdxTrackSurface[1] = 3
+	runner.ProcessFrame(time.Now(), &cross)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		lapMu.Lock()
+		n := len(uploadedLaps)
+		lapMu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	lapMu.Lock()
+	defer lapMu.Unlock()
+	if len(uploadedLaps) == 0 || uploadedLaps[0].Race == nil {
+		t.Fatalf("expected uploaded lap with Race context, got %d laps", len(uploadedLaps))
+	}
+	rc := uploadedLaps[0].Race
+	if rc.Setup.BrakeBiasPct != 56.4 {
+		t.Fatalf("expected live DCBrakeBias 56.4 in RaceContext.Setup, got %+v", rc.Setup)
+	}
+	if rc.AheadRival.DriverName != "Marco Rossi" || rc.AheadRival.OffTrackCount != 1 {
+		t.Fatalf("expected AheadRival Marco Rossi with OffTrackCount=1, got %+v", rc.AheadRival)
+	}
+	if rc.AheadRival.LastPitStopS < 5.5 || rc.AheadRival.ChangedTyres {
+		t.Fatalf("expected short fuel-only pit stop (~6s, ChangedTyres=false), got %+v", rc.AheadRival)
+	}
+}
+
 type recordSpeaker struct {
 	mu  sync.Mutex
 	ids []string

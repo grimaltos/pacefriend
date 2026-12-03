@@ -11,6 +11,7 @@ use App\Models\Track;
 use App\Models\User;
 use App\Services\Coaching\CoachDiagnosticService;
 use App\Services\Coaching\CommunityKnowledgeService;
+use App\Services\Coaching\DriverEngineerProfileService;
 use App\Services\Coaching\NaturalVoiceEngineerService;
 use App\Services\Coaching\RaceStrategyService;
 use App\Services\Coaching\RadioEngineerService;
@@ -31,6 +32,7 @@ class TelemetryLapController extends Controller
         private readonly NaturalVoiceEngineerService $voiceEngineer,
         private readonly Garage61ImporterService $g61Importer,
         private readonly CommunityKnowledgeService $communityKnowledge,
+        private readonly DriverEngineerProfileService $driverProfile,
     ) {}
 
     public function briefing(Request $request): JsonResponse
@@ -107,6 +109,11 @@ class TelemetryLapController extends Controller
         }
 
         $raceCtx = is_array($validated['race_context'] ?? null) ? $validated['race_context'] : [];
+        if (! empty($validated['car_name'])) {
+            $raceCtx['car_name'] = $validated['car_name'];
+        }
+        $raceCtx['car_name'] = $validated['car_name'];
+        $setupSnap = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : [];
         $sessionType = (string) ($raceCtx['session_type'] ?? 'practice');
         $reason = (string) ($validated['reason'] ?? 'session_start');
         $pitCommands = [];
@@ -135,7 +142,9 @@ class TelemetryLapController extends Controller
                 $referenceLap,
                 $reason,
                 $match['discarded_reason'],
-                $match['discarded_ref']
+                $match['discarded_ref'],
+                $validated['car_name'],
+                $setupSnap
             );
         }
 
@@ -533,6 +542,9 @@ class TelemetryLapController extends Controller
         }
 
         $raceCtx = is_array($validated['race_context'] ?? null) ? $validated['race_context'] : [];
+        if (! empty($validated['car_name'])) {
+            $raceCtx['car_name'] = $validated['car_name'];
+        }
         $sessionType = (string) ($raceCtx['session_type'] ?? 'practice');
         $inTraffic = ! empty($raceCtx['in_traffic']);
         $isCleanForTechnical = (bool) $validated['is_clean'] && ! $inTraffic;
@@ -601,8 +613,10 @@ class TelemetryLapController extends Controller
         }
         $lap->setRelation('track', $track);
 
-        // Feed PaceFriend's collective anonymized pool, track auto-discovery, G-profile & coaching feedback loop!
+        // Feed PaceFriend's collective anonymized pool, personal adaptive DriverProfile, G-profile & coaching feedback loop!
+        $setupSnap = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : [];
         $this->communityKnowledge->recordCoachingOutcome($lap, $previousPlan);
+        $this->driverProfile->learnFromLap($user, $session, $track, $lap, $previousPlan, $setupSnap);
         if (! $inTraffic) {
             $this->communityKnowledge->ingestCleanLap($lap, $track);
         }
@@ -670,7 +684,8 @@ class TelemetryLapController extends Controller
                 $referenceLap,
                 $avgFuelUsed !== null ? (float) $avgFuelUsed : $fuelUsedL,
                 $radioFlags,
-                $straightBrakeDragMs
+                $straightBrakeDragMs,
+                $setupSnap
             );
         }
 
@@ -790,6 +805,9 @@ class TelemetryLapController extends Controller
             ->first();
 
         $raceCtx = is_array($validated['race_context'] ?? null) ? $validated['race_context'] : [];
+        if (! empty($validated['car_name'])) {
+            $raceCtx['car_name'] = $validated['car_name'];
+        }
 
         $result = $this->voiceEngineer->handleVoiceQuery(
             $user,

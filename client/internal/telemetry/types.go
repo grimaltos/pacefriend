@@ -40,45 +40,73 @@ type Sample struct {
 	Flags       SampleFlags `json:"flags"`
 }
 
+// RivalIntel carries tactical dossier, live sector times, pit-stop tyre espionage,
+// and active penalty flags for the direct rival ahead (P-1) or behind (P+1).
+type RivalIntel struct {
+	CarIdx        int      `json:"car_idx,omitempty"`
+	DriverName    string   `json:"driver_name,omitempty"`
+	CarName       string   `json:"car_name,omitempty"`
+	CarNumber     string   `json:"car_number,omitempty"`
+	IRating       int      `json:"irating,omitempty"`
+	LicString     string   `json:"lic_string,omitempty"`
+	OffTrackCount int      `json:"off_tracks,omitempty"`
+	StintLaps     int      `json:"stint_laps,omitempty"`
+	LastPitStopS  float32  `json:"last_pit_stop_s,omitempty"`
+	ChangedTyres  bool     `json:"changed_tyres,omitempty"`
+	HasPenalty    bool     `json:"has_penalty,omitempty"`
+	SectorMs      [6]int32 `json:"sector_ms,omitempty"`
+}
+
+// SetupSnapshot captures key in-car & garage setup parameters (BrakeBias, ABS, TC, Wing).
+type SetupSnapshot struct {
+	BrakeBiasPct float32 `json:"brake_bias_pct,omitempty"`
+	ABSLevel     float32 `json:"abs_level,omitempty"`
+	TCLevel      float32 `json:"tc_level,omitempty"`
+	WingSetting  string  `json:"wing_setting,omitempty"`
+}
+
 // RaceContext summarizes real-time race, qualifying, weather/crossover, rival gaps,
-// multiclass traffic, and Black Box pit-service state for the Race Engineer.
+// multiclass traffic, setup adjustments, and Black Box pit-service state for the Race Engineer.
 type RaceContext struct {
-	SessionType           string  `json:"session_type"` // "practice", "qualify", "race"
-	SessionState          int32   `json:"session_state,omitempty"`
-	SessionFlags          uint32  `json:"session_flags,omitempty"`
-	TimeRemainSec         float64 `json:"time_remain_sec,omitempty"`
-	LapsRemain            int32   `json:"laps_remain,omitempty"`
-	IncidentCount         int32   `json:"incident_count,omitempty"`
-	IncidentLimit         int     `json:"incident_limit,omitempty"`
-	ClassPosition         int32   `json:"class_position,omitempty"`
-	OverallPosition       int32   `json:"overall_position,omitempty"`
-	CarsInClass           int     `json:"cars_in_class,omitempty"`
-	IsMulticlass          bool    `json:"is_multiclass,omitempty"`
-	GapAheadSec           float32 `json:"gap_ahead_s,omitempty"`
-	AheadLastLapMs        int32   `json:"ahead_last_lap_ms,omitempty"`
-	AheadBestLapMs        int32   `json:"ahead_best_lap_ms,omitempty"`
-	AheadOnPit            bool    `json:"ahead_on_pit,omitempty"`
-	GapBehindSec          float32 `json:"gap_behind_s,omitempty"`
-	BehindLastLapMs       int32   `json:"behind_last_lap_ms,omitempty"`
-	BehindBestLapMs       int32   `json:"behind_best_lap_ms,omitempty"`
-	FasterClassClosingSec float32 `json:"faster_class_closing_s,omitempty"`
-	InTraffic             bool    `json:"in_traffic,omitempty"`
-	Precipitation         float32 `json:"precipitation,omitempty"`
-	TrackWetnessLevel     int32   `json:"track_wetness_level,omitempty"`
-	WeatherDeclaredWet    bool    `json:"weather_declared_wet,omitempty"`
-	WindSpeedKmh          float32 `json:"wind_speed_kmh,omitempty"`
-	PlayerCompound        int32   `json:"player_compound"`
-	DryCarsCount          int     `json:"dry_cars_count,omitempty"`
-	DryCarsAvgLapMs       int32   `json:"dry_cars_avg_lap_ms,omitempty"`
-	WetCarsCount          int     `json:"wet_cars_count,omitempty"`
-	WetCarsAvgLapMs       int32   `json:"wet_cars_avg_lap_ms,omitempty"`
-	PitSvFlags            uint32  `json:"pit_sv_flags,omitempty"`
-	PitSvFuelL            float32 `json:"pit_sv_fuel_l,omitempty"`
-	PitSvCompound         int32   `json:"pit_sv_compound,omitempty"`
-	FuelLevelL            float32 `json:"fuel_level_l,omitempty"`
-	TrackTempC            float32 `json:"track_temp_c,omitempty"`
-	AirTempC              float32 `json:"air_temp_c,omitempty"`
-	StintLaps             int     `json:"stint_laps,omitempty"`
+	SessionType           string        `json:"session_type"` // "practice", "qualify", "race"
+	SessionState          int32         `json:"session_state,omitempty"`
+	SessionFlags          uint32        `json:"session_flags,omitempty"`
+	TimeRemainSec         float64       `json:"time_remain_sec,omitempty"`
+	LapsRemain            int32         `json:"laps_remain,omitempty"`
+	IncidentCount         int32         `json:"incident_count,omitempty"`
+	IncidentLimit         int           `json:"incident_limit,omitempty"`
+	ClassPosition         int32         `json:"class_position,omitempty"`
+	OverallPosition       int32         `json:"overall_position,omitempty"`
+	CarsInClass           int           `json:"cars_in_class,omitempty"`
+	IsMulticlass          bool          `json:"is_multiclass,omitempty"`
+	GapAheadSec           float32       `json:"gap_ahead_s,omitempty"`
+	AheadLastLapMs        int32         `json:"ahead_last_lap_ms,omitempty"`
+	AheadBestLapMs        int32         `json:"ahead_best_lap_ms,omitempty"`
+	AheadOnPit            bool          `json:"ahead_on_pit,omitempty"`
+	AheadRival            RivalIntel    `json:"ahead_rival,omitempty"`
+	GapBehindSec          float32       `json:"gap_behind_s,omitempty"`
+	BehindLastLapMs       int32         `json:"behind_last_lap_ms,omitempty"`
+	BehindBestLapMs       int32         `json:"behind_best_lap_ms,omitempty"`
+	BehindRival           RivalIntel    `json:"behind_rival,omitempty"`
+	FasterClassClosingSec float32       `json:"faster_class_closing_s,omitempty"`
+	InTraffic             bool          `json:"in_traffic,omitempty"`
+	Precipitation         float32       `json:"precipitation,omitempty"`
+	TrackWetnessLevel     int32         `json:"track_wetness_level,omitempty"`
+	WeatherDeclaredWet    bool          `json:"weather_declared_wet,omitempty"`
+	WindSpeedKmh          float32       `json:"wind_speed_kmh,omitempty"`
+	PlayerCompound        int32         `json:"player_compound"`
+	DryCarsCount          int           `json:"dry_cars_count,omitempty"`
+	DryCarsAvgLapMs       int32         `json:"dry_cars_avg_lap_ms,omitempty"`
+	WetCarsCount          int           `json:"wet_cars_count,omitempty"`
+	WetCarsAvgLapMs       int32         `json:"wet_cars_avg_lap_ms,omitempty"`
+	PitSvFlags            uint32        `json:"pit_sv_flags,omitempty"`
+	PitSvFuelL            float32       `json:"pit_sv_fuel_l,omitempty"`
+	PitSvCompound         int32         `json:"pit_sv_compound,omitempty"`
+	FuelLevelL            float32       `json:"fuel_level_l,omitempty"`
+	TrackTempC            float32       `json:"track_temp_c,omitempty"`
+	AirTempC              float32       `json:"air_temp_c,omitempty"`
+	StintLaps             int           `json:"stint_laps,omitempty"`
+	Setup                 SetupSnapshot `json:"setup,omitempty"`
 }
 
 // RawFrame wraps a Sample with transient session, weather, pit-box, and 64-car radar counters
@@ -115,6 +143,9 @@ type RawFrame struct {
 	PitSvFlags            uint32
 	PitSvFuelL            float32
 	PitSvCompound         int32
+	DCBrakeBias           float32
+	DCABS                 float32
+	DCTractionControl     float32
 
 	// 64-car live grid telemetry (fixed stack arrays, zero GC pointers)
 	HasGridArrays       bool
@@ -127,9 +158,10 @@ type RawFrame struct {
 	CarIdxLastLapTime   [MaxSimCars]float32
 	CarIdxBestLapTime   [MaxSimCars]float32
 	CarIdxLap           [MaxSimCars]int32
+	CarIdxSessionFlags  [MaxSimCars]int32
 }
 
-// SessionMetadata identifies the circuit, car, session types, and class grid extracted
+// SessionMetadata identifies the circuit, car, session types, setup, and class grid extracted
 // dynamically from the SessionInfo YAML block in shared memory.
 type SessionMetadata struct {
 	TrackSlug        string              `json:"track_slug"`
@@ -141,10 +173,16 @@ type SessionMetadata struct {
 	SectorSplits     []float32           `json:"sector_splits,omitempty"`
 	DriverCarIdx     int                 `json:"driver_car_idx,omitempty"`
 	IncidentLimit    int                 `json:"incident_limit,omitempty"`
+	Setup            SetupSnapshot       `json:"setup,omitempty"`
 	SessionTypes     [12]string          `json:"-"`
 	CarClassIDs      [MaxSimCars]int     `json:"-"`
 	CarClassRelSpeed [MaxSimCars]int     `json:"-"`
 	CarIsSpectator   [MaxSimCars]bool    `json:"-"`
+	CarDriverNames   [MaxSimCars]string  `json:"-"`
+	CarScreenNames   [MaxSimCars]string  `json:"-"`
+	CarNumbers       [MaxSimCars]string  `json:"-"`
+	CarIRatings      [MaxSimCars]int     `json:"-"`
+	CarLicStrings    [MaxSimCars]string  `json:"-"`
 }
 
 // SessionTypeFor resolves normalized session type ("practice", "qualify", "race") for a SessionNum.

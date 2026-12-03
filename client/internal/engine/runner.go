@@ -24,6 +24,24 @@ type Config struct {
 	OnLiveState      func(telemetry.SessionMetadata, telemetry.RaceContext)
 }
 
+type carTracker struct {
+	initialized   bool
+	lastLap       int32
+	lastPct       float32
+	wasOffTrack   bool
+	lastOffSec    float64
+	offTrackCount int
+	wasOnPitRoad  bool
+	stationarySec float32
+	lastTickSec   float64
+	lastPitStopS  float32
+	changedTyres  bool
+	stintLaps     int
+	curSec        int
+	secStartSec   float64
+	sectorMs      [6]int32
+}
+
 // Runner coordinates the 20 Hz sampling ticker, zero-GC ring buffer, lap-crossing
 // detector, spatial trigger evaluator, race combat discipline, and non-blocking HTTP uploader.
 type Runner struct {
@@ -40,6 +58,7 @@ type Runner struct {
 	lastRaceCtx       telemetry.RaceContext
 	lapHadTraffic     bool
 	lastHazardTimeSec float64
+	cars              [telemetry.MaxSimCars]carTracker
 
 	initialized       bool
 	activeLap         int32
@@ -530,6 +549,17 @@ func (r *Runner) computeRelativeMs(now time.Time, sessionTimeSec float64) uint32
 }
 
 func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemetry.SessionMetadata) (telemetry.RaceContext, int) {
+	setup := meta.Setup
+	if frame.DCBrakeBias > 30.0 && frame.DCBrakeBias < 80.0 {
+		setup.BrakeBiasPct = frame.DCBrakeBias
+	}
+	if frame.DCABS > 0 {
+		setup.ABSLevel = frame.DCABS
+	}
+	if frame.DCTractionControl > 0 {
+		setup.TCLevel = frame.DCTractionControl
+	}
+
 	rc := telemetry.RaceContext{
 		SessionType:        meta.SessionTypeFor(frame.SessionNum),
 		SessionState:       frame.SessionState,
@@ -552,6 +582,7 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 		TrackTempC:         frame.TrackTempC,
 		AirTempC:           frame.AirTempC,
 		StintLaps:          r.stintLaps,
+		Setup:              setup,
 	}
 
 	if !frame.HasGridArrays {
@@ -599,6 +630,8 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 			continue
 		}
 
+		r.updateCarTracker(i, frame, meta, trackMeters)
+
 		sameClass := playerClassID == 0 || meta.CarClassIDs[i] == 0 || meta.CarClassIDs[i] == playerClassID
 		if !sameClass {
 			rc.IsMulticlass = true
@@ -633,10 +666,12 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 					rc.AheadLastLapMs = int32(frame.CarIdxLastLapTime[i] * 1000.0)
 					rc.AheadBestLapMs = int32(frame.CarIdxBestLapTime[i] * 1000.0)
 					rc.AheadOnPit = frame.CarIdxOnPitRoad[i]
+					rc.AheadRival = r.buildRivalIntel(i, frame, meta)
 				} else if cPos == rc.ClassPosition+1 {
 					rc.GapBehindSec = computeCarGapSec(playerPct, cPct, frame.CarIdxEstTime[pIdx], frame.CarIdxEstTime[i], estLapSec)
 					rc.BehindLastLapMs = int32(frame.CarIdxLastLapTime[i] * 1000.0)
 					rc.BehindBestLapMs = int32(frame.CarIdxBestLapTime[i] * 1000.0)
+					rc.BehindRival = r.buildRivalIntel(i, frame, meta)
 				}
 			} else if rc.SessionType == "qualify" && !frame.CarIdxOnPitRoad[i] && cPct >= 0 {
 				aheadPct := wrapUnitPct(cPct - playerPct)
@@ -703,4 +738,116 @@ func computeCarGapSec(leaderPct, trailerPct, leaderEst, trailerEst, estLapSec fl
 		}
 	}
 	return pctDiff * estLapSec
+}
+
+func (r *Runner) updateCarTracker(idx int, frame *telemetry.RawFrame, meta *telemetry.SessionMetadata, trackMeters float32) {
+	t := &r.cars[idx]
+	nowSec := frame.SessionTimeSec
+	cPct := frame.CarIdxLapDistPct[idx]
+	cLap := frame.CarIdxLap[idx]
+	onPit := frame.CarIdxOnPitRoad[idx]
+	offTrack := !onPit && frame.CarIdxTrackSurface[idx] == 0 && cPct >= 0
+
+	if !t.initialized {
+		t.initialized = true
+		t.lastLap = cLap
+		t.lastPct = cPct
+		t.wasOffTrack = offTrack
+		t.wasOnPitRoad = onPit
+		t.lastTickSec = nowSec
+		return
+	}
+
+	dt := nowSec - t.lastTickSec
+	if dt < 0 || dt > 5.0 {
+		dt = 0
+	}
+
+	// 1. Off-track mistake counter (debounced 8s per excursion)
+	if offTrack && !t.wasOffTrack && (nowSec-t.lastOffSec) > 8.0 {
+		t.offTrackCount++
+		t.lastOffSec = nowSec
+	}
+	t.wasOffTrack = offTrack
+
+	// 2. Pit-stop stationary duration & tyre-change espionage
+	if onPit {
+		if !t.wasOnPitRoad {
+			t.stationarySec = 0
+		} else if dt > 0 {
+			movedMeters := math.Abs(float64(cPct-t.lastPct)) * float64(trackMeters)
+			if movedMeters < dt*1.5 { // < 1.5 m/s -> stopped in pit stall!
+				t.stationarySec += float32(dt)
+			}
+		}
+	} else if t.wasOnPitRoad {
+		if t.stationarySec >= 1.5 {
+			t.lastPitStopS = t.stationarySec
+			t.changedTyres = t.stationarySec >= 13.0 // 4-tyre swap in GT3/IMSA takes >= 14s stationary
+			t.stintLaps = 0
+		}
+		t.stationarySec = 0
+	}
+	t.wasOnPitRoad = onPit
+
+	// 3. Stint laps & per-sector split tracking (S1..S6)
+	splits := meta.SectorSplits
+	numSectors := len(splits)
+	if numSectors > 6 {
+		numSectors = 6
+	}
+
+	if cLap == t.lastLap+1 && t.lastPct > 0.80 && cPct < 0.20 {
+		if !onPit {
+			t.stintLaps++
+			if numSectors >= 2 && t.curSec == numSectors && t.secStartSec > 0 && nowSec > t.secStartSec {
+				dur := int32((nowSec - t.secStartSec) * 1000.0)
+				if dur > 1000 && dur < 300000 {
+					t.sectorMs[numSectors-1] = dur
+				}
+			}
+		}
+		t.curSec = 1
+		t.secStartSec = nowSec
+	} else if numSectors >= 2 && !onPit && cPct > t.lastPct && (cPct-t.lastPct) < 0.25 {
+		for k := 1; k < numSectors; k++ {
+			b := splits[k]
+			if t.lastPct < b && b <= cPct {
+				if t.curSec == k && t.secStartSec > 0 && nowSec > t.secStartSec {
+					dur := int32((nowSec - t.secStartSec) * 1000.0)
+					if dur > 1000 && dur < 300000 {
+						t.sectorMs[k-1] = dur
+					}
+				}
+				t.curSec = k + 1
+				t.secStartSec = nowSec
+			}
+		}
+	}
+
+	t.lastLap = cLap
+	t.lastPct = cPct
+	t.lastTickSec = nowSec
+}
+
+func (r *Runner) buildRivalIntel(idx int, frame *telemetry.RawFrame, meta *telemetry.SessionMetadata) telemetry.RivalIntel {
+	t := &r.cars[idx]
+	// Active Black Flag (0x00010000), Disqualify (0x00020000), or Meatball Repair (0x00080000)
+	flags := uint32(frame.CarIdxSessionFlags[idx])
+	hasPenalty := (flags & 0x000B0000) != 0
+
+	return telemetry.RivalIntel{
+		CarIdx:        idx,
+		DriverName:    meta.CarDriverNames[idx],
+		CarName:       meta.CarScreenNames[idx],
+		CarNumber:     meta.CarNumbers[idx],
+		IRating:       meta.CarIRatings[idx],
+		LicString:     meta.CarLicStrings[idx],
+		OffTrackCount: t.offTrackCount,
+		StintLaps:     t.stintLaps,
+		LastPitStopS:  t.lastPitStopS,
+		ChangedTyres:  t.changedTyres,
+		HasPenalty:    hasPenalty,
+		SectorMs:      t.sectorMs,
+	}
 }

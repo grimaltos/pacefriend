@@ -14,11 +14,13 @@ class RadioEngineerService
 {
     public function __construct(
         private readonly VoiceSynthesisManager $voiceManager,
+        private readonly DriverEngineerProfileService $driverProfile,
     ) {}
 
     /**
      * Build the initial out-lap / session greeting or weather-shift alert.
      *
+     * @param  array<string, mixed>  $setup
      * @return array<int, array{id: string, text: string, audio_url: string, audio_sha256: string}>
      */
     public function buildBriefing(
@@ -31,7 +33,9 @@ class RadioEngineerService
         ?ReferenceLap $referenceLap,
         string $reason = 'session_start',
         ?string $discardedReason = null,
-        ?ReferenceLap $discardedRef = null
+        ?ReferenceLap $discardedRef = null,
+        string $carName = '',
+        array $setup = []
     ): array {
         $radio = $user->radioSettings();
         $callsign = $user->spokenCallsign();
@@ -90,6 +94,13 @@ class RadioEngineerService
             $parts[] = 'Completa una vuelta limpia para buscar target en Garage 61 o entrenamos sobre tus propios parciales.';
         } else {
             $parts[] = 'Sin referencia externa; construimos tu vuelta óptima sobre tus parciales de hoy.';
+        }
+
+        if ($carName !== '') {
+            $personalNote = $this->driverProfile->buildPersonalBriefingMemory($user, $track, $carName, $trackTempC, $setup);
+            if ($personalNote !== null) {
+                $parts[] = $personalNote;
+            }
         }
 
         if ($radio['tyre_temp_alerts']) {
@@ -179,7 +190,8 @@ class RadioEngineerService
         ?ReferenceLap $currentRef,
         ?float $avgFuelUsedL,
         array &$radioFlags,
-        int $straightBrakeDragMs = 0
+        int $straightBrakeDragMs = 0,
+        array $setup = []
     ): array {
         $radio = $user->radioSettings();
         $callsign = $user->spokenCallsign();
@@ -299,6 +311,24 @@ class RadioEngineerService
                         $radio
                     );
                 }
+            }
+        }
+
+        // Live CarSetup (BrakeBias / TC) steering-wheel adjustment recommendation
+        if ($setup !== []) {
+            $setupMsg = $this->driverProfile->evaluateLiveSetupAdjustment(
+                $user,
+                $lap,
+                $setup,
+                $radioFlags,
+                $session->laps_count
+            );
+            if ($setupMsg !== null) {
+                $callouts[] = $this->makeCallout(
+                    "setup_adj_lap_{$lap->lap_number}",
+                    $setupMsg,
+                    $radio
+                );
             }
         }
 

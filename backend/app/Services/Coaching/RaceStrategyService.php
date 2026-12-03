@@ -14,6 +14,7 @@ class RaceStrategyService
 {
     public function __construct(
         private readonly VoiceSynthesisManager $voiceManager,
+        private readonly DriverEngineerProfileService $driverProfile,
     ) {}
 
     /**
@@ -70,10 +71,16 @@ class RaceStrategyService
             $parts[] = "Pista {$surface} a {$tTrack} grados.";
         }
 
+        $carName = $referenceLap?->car_name ?? (string) ($raceCtx['car_name'] ?? '');
+        $personalFuel = $carName !== ''
+            ? $this->driverProfile->resolvePersonalFuelPerLap($user, $track, $carName)
+            : null;
+
         $estLapMs = $referenceLap?->lap_time_ms ?? $this->estimateLapTimeMs($track);
-        $estFuelPerLap = ($referenceLap?->fuel_used_l !== null && $referenceLap->fuel_used_l > 0.2)
-            ? (float) $referenceLap->fuel_used_l
-            : max(1.6, round($track->length_km * 0.50, 2));
+        $estFuelPerLap = $personalFuel
+            ?? (($referenceLap?->fuel_used_l !== null && $referenceLap->fuel_used_l > 0.2)
+                ? (float) $referenceLap->fuel_used_l
+                : max(1.6, round($track->length_km * 0.50, 2)));
 
         $estTotalLaps = $this->estimateRemainingLaps($raceCtx, $estLapMs);
 
@@ -93,6 +100,19 @@ class RaceStrategyService
         } elseif ($fuelLevelL !== null && $fuelLevelL > 0.5) {
             $liters = (int) round($fuelLevelL);
             $parts[] = "Sales con {$liters} litros.";
+        }
+
+        if ($carName !== '') {
+            $personalNote = $this->driverProfile->buildPersonalBriefingMemory(
+                $user,
+                $track,
+                $carName,
+                $trackTempC,
+                is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : []
+            );
+            if ($personalNote !== null) {
+                $parts[] = $personalNote;
+            }
         }
 
         $incLimit = (int) ($raceCtx['incident_limit'] ?? 0);
@@ -156,23 +176,39 @@ class RaceStrategyService
             $messages[] = "Tiempo {$this->spokenLapTime($lap->lap_time_ms)}.";
         }
 
+        $personalFuel = $this->driverProfile->resolvePersonalFuelPerLap($user, $track, $lap->car_name);
         $effFuelPerLap = ($avgFuelUsedL !== null && $avgFuelUsedL > 0.15)
             ? $avgFuelUsedL
-            : (($lap->fuel_used_l !== null && $lap->fuel_used_l > 0.15) ? (float) $lap->fuel_used_l : max(1.6, $track->length_km * 0.50));
+            : (($lap->fuel_used_l !== null && $lap->fuel_used_l > 0.15)
+                ? (float) $lap->fuel_used_l
+                : ($personalFuel ?? max(1.6, $track->length_km * 0.50)));
 
         $estLapMs = $session->best_lap_time_ms ?? $lap->lap_time_ms ?: $this->estimateLapTimeMs($track);
         $lapsRemain = $this->estimateRemainingLaps($raceCtx, $estLapMs);
         $fuelLevelL = (float) ($raceCtx['fuel_level_l'] ?? $lap->fuel_level_l ?? 0.0);
 
-        // 2. Climatología & Detector de Crossover Seco <-> Lluvia mirando a toda la parrilla
+        // 2. Climatología Real (sin falsos positivos de WeatherDeclaredWet) & Crossover Seco <-> Lluvia
         $playerComp = (int) ($raceCtx['player_compound'] ?? 0); // 0 = Dry, >= 1 = Wet
         $precip = (float) ($raceCtx['precipitation'] ?? 0.0);
-        $wetLevel = (int) ($raceCtx['track_wetness_level'] ?? 0);
+        $wetLevel = (int) ($raceCtx['track_wetness_level'] ?? 0); // 0=Dry, 1=MostlyDry, 2=VeryLightlyWet, 3..6=Wet..ExtremelyWet
         $declaredWet = ! empty($raceCtx['weather_declared_wet']);
         $dryAvgMs = (int) ($raceCtx['dry_cars_avg_lap_ms'] ?? 0);
         $wetAvgMs = (int) ($raceCtx['wet_cars_avg_lap_ms'] ?? 0);
         $wetCount = (int) ($raceCtx['wet_cars_count'] ?? 0);
         $dryCount = (int) ($raceCtx['dry_cars_count'] ?? 0);
+
+        $surfaceTrulyWet = $wetLevel >= 3 || ($precip >= 0.06 && $wetLevel >= 2) || $precip >= 0.15;
+        if ($surfaceTrulyWet) {
+            $radioFlags['had_wet_phase'] = true;
+            $radioFlags['track_dried_announced'] = false;
+        } elseif (! empty($radioFlags['had_wet_phase']) && $wetLevel <= 2 && $precip < 0.03 && empty($radioFlags['track_dried_announced'])) {
+            $radioFlags['track_dried_announced'] = true;
+            $radioFlags['wet_crossover_alerted'] = false;
+            $radioFlags['rain_drizzle_warned'] = false;
+            if ($playerComp === 0) {
+                $messages[] = "El carril ya está completamente seco {$callsign}, ataca con referencias de seco.";
+            }
+        }
 
         $wetIsFaster = $wetCount >= 1 && $dryAvgMs > 0 && $wetAvgMs > 0 && $wetAvgMs < ($dryAvgMs - 900);
         $heavyWetTrack = $declaredWet && $wetLevel >= 4 && $precip >= 0.35;
@@ -277,40 +313,112 @@ class RaceStrategyService
             }
         }
 
-        // 4. Lectura Táctica de Rivales, Undercut y Tráfico Multiclase
+        // 4. Inteligencia Avanzada de Rivales Directos, Sectores, Paradas, Sanciones y Proyección a Meta
         $gapAhead = (float) ($raceCtx['gap_ahead_s'] ?? 0.0);
         $prevGapAhead = isset($radioFlags['_prev_gap_ahead_s']) ? (float) $radioFlags['_prev_gap_ahead_s'] : 99.0;
         $aheadOnPit = ! empty($raceCtx['ahead_on_pit']);
         $pos = (int) ($raceCtx['class_position'] ?? 0);
+        $aheadRival = is_array($raceCtx['ahead_rival'] ?? null) ? $raceCtx['ahead_rival'] : [];
+        $behindRival = is_array($raceCtx['behind_rival'] ?? null) ? $raceCtx['behind_rival'] : [];
+        $aheadCarIdx = (int) ($aheadRival['car_idx'] ?? -1);
+        $aheadName = $this->shortRivalLabel($aheadRival, $pos > 1 ? ($pos - 1) : 0);
 
+        // 4A. Rival Penalty Espionage (Black flag / Drive-Through / Meatball)
+        if ($pos > 1 && $gapAhead > 0.1 && $gapAhead <= 4.5 && ! empty($aheadRival['has_penalty']) && $aheadCarIdx >= 0 && empty($radioFlags["pen_car_{$aheadCarIdx}"])) {
+            $radioFlags["pen_car_{$aheadCarIdx}"] = true;
+            $messages[] = "Aviso importante: {$aheadName} delante lleva sanción o bandera de reparación pendiente; no arriesgues el coche con él.";
+        }
+
+        // 4B. Rival Pit-Stop Tyre Espionage (Did rival skip tyres?)
+        $aheadPitStopS = (float) ($aheadRival['last_pit_stop_s'] ?? 0.0);
+        $aheadStintLaps = (int) ($aheadRival['stint_laps'] ?? 99);
+        if ($pos > 1 && ! $aheadOnPit && $gapAhead > 0.2 && $gapAhead <= 6.0 && $aheadPitStopS >= 1.5 && $aheadStintLaps <= 1 && $aheadCarIdx >= 0 && empty($radioFlags["pit_spy_{$aheadCarIdx}_{$lap->lap_number}"])) {
+            $spyKey = "pit_spy_car_{$aheadCarIdx}_".((int) round($aheadPitStopS));
+            if (empty($radioFlags[$spyKey])) {
+                $radioFlags[$spyKey] = true;
+                if (empty($aheadRival['changed_tyres'])) {
+                    $messages[] = "Dato de muro: {$aheadName} delante paró solo por gasolina sin cambiar ruedas; tienes ventaja de goma.";
+                } else {
+                    $messages[] = "{$aheadName} delante acaba de salir con las cuatro gomas nuevas.";
+                }
+            }
+        }
+
+        // 4C. Close-In Tactical Safety & Mistake Dossier (once per rival when closing inside 2.1s!)
+        if ($pos > 1 && ! $aheadOnPit && $gapAhead > 0.15 && $gapAhead <= 2.1 && $aheadCarIdx >= 0 && empty($radioFlags["dossier_car_{$aheadCarIdx}"])) {
+            $radioFlags["dossier_car_{$aheadCarIdx}"] = true;
+            $dossier = $this->buildRivalTacticalDossier($aheadRival, $aheadName);
+            if ($dossier !== null) {
+                $messages[] = $dossier;
+            }
+        }
+
+        // 4D. Undercut / Sector Weakness / Catch-Before-Finish Projection
         if ($aheadOnPit && $prevGapAhead <= 4.2 && empty($radioFlags['undercut_lap_'.$lap->lap_number])) {
             $radioFlags['undercut_lap_'.$lap->lap_number] = true;
-            $messages[] = '¡Tu rival de delante entra a boxes! Tira a fondo esta vuelta para hacerle el overcut.';
-        } elseif ($pos > 1 && $gapAhead >= 1.5 && $gapAhead <= 6.5 && ! $aheadOnPit) {
+            $messages[] = "¡{$aheadName} entra a boxes! Tira a fondo esta vuelta para hacerle el overcut.";
+        } elseif ($pos > 1 && $gapAhead >= 0.7 && $gapAhead <= 8.5 && ! $aheadOnPit) {
             $aheadLastMs = (int) ($raceCtx['ahead_last_lap_ms'] ?? 0);
             $lastRivalCallLap = (int) ($radioFlags['_last_rival_call_lap'] ?? -5);
-            if ($aheadLastMs > 0 && $lap->is_clean && ($aheadLastMs - $lap->lap_time_ms) >= 350 && ($lap->lap_number - $lastRivalCallLap) >= 3) {
+
+            // Check sector-by-sector advantage when within striking range (<= 3.2s)
+            $weakSectorMsg = $gapAhead <= 3.2 ? $this->findRivalWeakestSectorMessage($lap, $aheadRival, $aheadName) : null;
+
+            if ($weakSectorMsg !== null && ($lap->lap_number - $lastRivalCallLap) >= 3) {
                 $radioFlags['_last_rival_call_lap'] = $lap->lap_number;
-                $gainTenths = (int) round(($aheadLastMs - $lap->lap_time_ms) / 100.0);
-                $catchLaps = max(1, (int) ceil(($gapAhead * 1000.0) / max(200, $aheadLastMs - $lap->lap_time_ms)));
-                if ($catchLaps <= 8) {
-                    $aheadPos = $pos - 1;
-                    $g = number_format($gapAhead, 1, ',', '');
-                    $messages[] = "P{$aheadPos} a {$g} delante, le recortas {$gainTenths} décimas por vuelta; lo cazas en {$catchLaps} vueltas.";
+                $messages[] = $weakSectorMsg;
+            } elseif ($gapAhead >= 1.5 && $aheadLastMs > 0 && $lap->is_clean && ($aheadLastMs - $lap->lap_time_ms) >= 250 && ($lap->lap_number - $lastRivalCallLap) >= 3) {
+                $gainMs = $aheadLastMs - $lap->lap_time_ms;
+                $gainTenths = max(2, (int) round($gainMs / 100.0));
+                $catchLapsExact = ($gapAhead * 1000.0) / $gainMs;
+                $catchLapsInt = max(1, (int) ceil($catchLapsExact));
+                $g = number_format($gapAhead, 1, ',', '');
+
+                if ($lapsRemain !== null && $lapsRemain > 0) {
+                    if ($catchLapsExact <= ($lapsRemain - 0.5)) {
+                        $radioFlags['_last_rival_call_lap'] = $lap->lap_number;
+                        $marginLaps = max(1, $lapsRemain - $catchLapsInt);
+                        $messages[] = "{$aheadName} a {$g} delante, le recortas {$gainTenths} décimas por vuelta; sí llegas, lo tendrás a tiro con {$marginLaps} vueltas de margen.";
+                    } elseif ($lapsRemain <= 6 && $catchLapsExact > ($lapsRemain + 1.2) && empty($radioFlags['ahead_unreachable_warned'])) {
+                        $radioFlags['ahead_unreachable_warned'] = true;
+                        $radioFlags['_last_rival_call_lap'] = $lap->lap_number;
+                        $messages[] = "Recortas {$gainTenths} décimas a {$aheadName}, pero quedan {$lapsRemain} vueltas y no llegamos salvo error suyo; asegura el coche.";
+                    }
+                } elseif ($catchLapsInt <= 8) {
+                    $radioFlags['_last_rival_call_lap'] = $lap->lap_number;
+                    $messages[] = "{$aheadName} a {$g} delante, le recortas {$gainTenths} décimas por vuelta; lo alcanzas en {$catchLapsInt} vueltas.";
                 }
             }
         }
         $radioFlags['_prev_gap_ahead_s'] = $gapAhead > 0 ? round($gapAhead, 2) : 99.0;
 
+        // 4E. Behind Threat: Will they catch us before the checkered flag or are we safe?
         $gapBehind = (float) ($raceCtx['gap_behind_s'] ?? 0.0);
-        if ($pos > 0 && $gapBehind >= 1.0 && $gapBehind <= 3.8) {
+        if ($pos > 0 && $gapBehind >= 1.0 && $gapBehind <= 8.5) {
             $behindLastMs = (int) ($raceCtx['behind_last_lap_ms'] ?? 0);
             $lastBehindCallLap = (int) ($radioFlags['_last_behind_call_lap'] ?? -5);
-            if ($behindLastMs > 0 && ($lap->lap_time_ms - $behindLastMs) >= 450 && ($lap->lap_number - $lastBehindCallLap) >= 3) {
-                $radioFlags['_last_behind_call_lap'] = $lap->lap_number;
-                $behindPos = $pos + 1;
+            $behindName = $this->shortRivalLabel($behindRival, $pos + 1);
+
+            if ($behindLastMs > 0 && ($lap->lap_time_ms - $behindLastMs) >= 300 && ($lap->lap_number - $lastBehindCallLap) >= 3) {
+                $lossMs = $lap->lap_time_ms - $behindLastMs;
+                $lossTenths = max(3, (int) round($lossMs / 100.0));
+                $caughtLapsExact = ($gapBehind * 1000.0) / $lossMs;
+                $caughtLapsInt = max(1, (int) ceil($caughtLapsExact));
                 $g = number_format($gapBehind, 1, ',', '');
-                $messages[] = "Atento al espejo: P{$behindPos} detrás a {$g}, viene medio segundo más rápido.";
+
+                if ($lapsRemain !== null && $lapsRemain > 0) {
+                    if ($caughtLapsExact <= ($lapsRemain - 0.3)) {
+                        $radioFlags['_last_behind_call_lap'] = $lap->lap_number;
+                        $messages[] = "Atento al espejo: {$behindName} a {$g} viene {$lossTenths} décimas más rápido y te alcanzará en {$caughtLapsInt} vueltas, antes de meta.";
+                    } elseif ($lapsRemain <= 5 && $gapBehind >= 2.2 && $caughtLapsExact > ($lapsRemain + 1.4) && empty($radioFlags['behind_safe_cushion_noted'])) {
+                        $radioFlags['behind_safe_cushion_noted'] = true;
+                        $radioFlags['_last_behind_call_lap'] = $lap->lap_number;
+                        $messages[] = "{$behindName} detrás recorta {$lossTenths} décimas, pero con {$lapsRemain} vueltas tienes colchón de sobra; cero riesgos.";
+                    }
+                } elseif ($gapBehind <= 3.8 && $lossMs >= 450) {
+                    $radioFlags['_last_behind_call_lap'] = $lap->lap_number;
+                    $messages[] = "Atento al espejo: {$behindName} detrás a {$g}, viene {$lossTenths} décimas más rápido.";
+                }
             }
         }
 
@@ -318,6 +426,21 @@ class RaceStrategyService
         if (! empty($raceCtx['is_multiclass']) && $fasterClassSec >= 0.4 && $fasterClassSec <= 4.0) {
             $s = (int) round($fasterClassSec);
             $messages[] = "Tráfico de categoría superior llegando a {$s} segundos detrás.";
+        }
+
+        // 5. Ajuste en Vivo de Volante (CarSetup: Brake Bias / TC)
+        $setupSnap = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : [];
+        if ($setupSnap !== []) {
+            $setupSuggestion = $this->driverProfile->evaluateLiveSetupAdjustment(
+                $user,
+                $lap,
+                $setupSnap,
+                $radioFlags,
+                (int) ($raceCtx['stint_laps'] ?? $session->laps_count)
+            );
+            if ($setupSuggestion !== null) {
+                $messages[] = $setupSuggestion;
+            }
         }
 
         // 5. Supervivencia: Límite de Incidentes (x)
@@ -398,6 +521,128 @@ class RaceStrategyService
         $km = max(1.5, $track->length_km);
 
         return (int) round(($km * 1000.0 / 48.0) * 1000.0);
+    }
+
+    /**
+     * @param  array<string, mixed>  $rival
+     */
+    private function shortRivalLabel(array $rival, int $fallbackPos): string
+    {
+        $raw = trim((string) ($rival['driver_name'] ?? ''));
+        // Strip trailing iRacing numeric disambiguator e.g. "Carlos Martin2" -> "Martin"
+        $raw = preg_replace('/\d+$/', '', $raw) ?? $raw;
+        $parts = array_values(array_filter(explode(' ', trim($raw))));
+        if ($parts !== []) {
+            $surname = end($parts);
+            if (mb_strlen($surname) >= 2) {
+                return $fallbackPos > 0 ? "P{$fallbackPos} {$surname}" : $surname;
+            }
+        }
+
+        return $fallbackPos > 0 ? "P{$fallbackPos}" : 'el rival';
+    }
+
+    /**
+     * Build a one-shot safety, car-brand & mistake dossier when closing within 2.1s of a rival.
+     *
+     * @param  array<string, mixed>  $rival
+     */
+    private function buildRivalTacticalDossier(array $rival, string $rivalLabel): ?string
+    {
+        $ir = (int) ($rival['irating'] ?? 0);
+        $lic = trim((string) ($rival['lic_string'] ?? ''));
+        $offTracks = (int) ($rival['off_tracks'] ?? 0);
+        $brand = $this->shortCarBrand((string) ($rival['car_name'] ?? ''));
+        $carPhrase = $brand !== '' ? " con el {$brand}" : '';
+
+        if ($ir <= 0 && $lic === '' && $offTracks === 0) {
+            return null;
+        }
+
+        $srVal = 3.0;
+        if (preg_match('/([0-9]+\.[0-9]+)/', $lic, $m)) {
+            $srVal = (float) $m[1];
+        }
+        $isLowSR = $srVal < 2.0 || str_starts_with(strtoupper($lic), 'D') || (str_starts_with(strtoupper($lic), 'C') && $srVal < 2.2);
+
+        if ($offTracks >= 2 || $isLowSR) {
+            $details = [];
+            if ($lic !== '') {
+                $details[] = "licencia {$lic}";
+            }
+            if ($offTracks >= 1) {
+                $times = $offTracks === 1 ? 'una vez' : "{$offTracks} veces";
+                $details[] = "ya se ha salido {$times} hoy";
+            }
+            $info = implode(' y ', $details);
+
+            return "Ya estás sobre {$rivalLabel}{$carPhrase}. Ojo: {$info}; presiónalo enseñándole el morro sin tirarte desde lejos, fallará él.";
+        }
+
+        if ($ir >= 2800 && $srVal >= 3.0 && $offTracks === 0) {
+            $irK = number_format($ir / 1000.0, 1, ',', '');
+
+            return "Entras en rango de ataque con {$rivalLabel}{$carPhrase}, piloto sólido de {$irK}k y cero salidas hoy; puedes pelear en paralelo con confianza.";
+        }
+
+        if ($offTracks === 1) {
+            return "En rango con {$rivalLabel}{$carPhrase}, lleva una salida de pista hoy; oblígale a defender por el interior.";
+        }
+
+        return null;
+    }
+
+    /**
+     * Compare our clean sector splits against the rival ahead's live sector times (`S1..S6`)
+     * to tell the driver the exact sector where they hold the biggest pace advantage!
+     *
+     * @param  array<string, mixed>  $aheadRival
+     */
+    private function findRivalWeakestSectorMessage(Lap $lap, array $aheadRival, string $aheadLabel): ?string
+    {
+        $rivalSectors = is_array($aheadRival['sector_ms'] ?? null) ? $aheadRival['sector_ms'] : [];
+        if ($rivalSectors === [] || empty($lap->sector_metrics)) {
+            return null;
+        }
+
+        $bestGainMs = 0;
+        $bestSecNum = 0;
+
+        foreach ($lap->sector_metrics as $sm) {
+            if (empty($sm['is_clean'])) {
+                continue;
+            }
+            $sNum = (int) ($sm['sector'] ?? 0);
+            $myMs = (int) ($sm['time_ms'] ?? 0);
+            $rivMs = (int) ($rivalSectors[$sNum - 1] ?? 0);
+
+            if ($sNum >= 1 && $myMs > 1000 && $rivMs > 1000) {
+                $gain = $rivMs - $myMs;
+                if ($gain > $bestGainMs) {
+                    $bestGainMs = $gain;
+                    $bestSecNum = $sNum;
+                }
+            }
+        }
+
+        if ($bestSecNum >= 1 && $bestGainMs >= 220) {
+            $tenths = max(2, (int) round($bestGainMs / 100.0));
+
+            return "Referencia frente a {$aheadLabel}: le metes {$tenths} décimas en el sector {$bestSecNum}, prepara ahí el ataque.";
+        }
+
+        return null;
+    }
+
+    private function shortCarBrand(string $carName): string
+    {
+        foreach (['Ferrari', 'Porsche', 'BMW', 'Mercedes', 'McLaren', 'Lamborghini', 'Audi', 'Corvette', 'Mustang', 'Aston Martin', 'Acura', 'Cadillac'] as $brand) {
+            if (stripos($carName, $brand) !== false) {
+                return $brand;
+            }
+        }
+
+        return '';
     }
 
     private function shortTrackName(string $name): string

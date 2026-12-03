@@ -40,6 +40,7 @@ class CommunityKnowledgeService
             $newLossMs = isset($cm['time_loss_ms']) ? (int) $cm['time_loss_ms'] : $prevLossMs;
 
             CoachingOutcome::query()->create([
+                'user_id' => $lap->user_id,
                 'track_id' => $lap->track_id,
                 'car_name' => $lap->car_name,
                 'turn' => $focusTurn,

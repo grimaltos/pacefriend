@@ -36,6 +36,7 @@ class NaturalVoiceEngineerService
     public function __construct(
         private readonly VoiceSynthesisManager $voiceManager,
         private readonly RaceStrategyService $raceStrategy,
+        private readonly DriverEngineerProfileService $driverProfile,
     ) {}
 
     /**
@@ -79,7 +80,7 @@ class NaturalVoiceEngineerService
         }
 
         // Compute live strategic telemetry numbers so both Llama 3.3 and deterministic engine use exact math
-        $facts = $this->buildLiveStrategicFacts($session, $track, $raceCtx);
+        $facts = $this->buildLiveStrategicFacts($user, $session, $track, $raceCtx);
         $activePlan = is_array($session?->active_coaching_plan) ? $session->active_coaching_plan : [];
         $pendingPit = is_array($activePlan['_pending_pit'] ?? null) ? $activePlan['_pending_pit'] : null;
 
@@ -439,7 +440,44 @@ PROMPT;
             return ['reply_text' => $txt, 'pit_commands' => []];
         }
 
-        // 5. Current Pit Box status
+        // 5. Setup / Brake Bias / TC / ABS / Personal Profile questions
+        if (preg_match('/(setup|reglaje|reparto|frenada|bias|abs|control de traccion|tc\b)/', $low)) {
+            $currSetup = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : [];
+            $bb = (float) ($currSetup['brake_bias_pct'] ?? 0.0);
+            $abs = (float) ($currSetup['abs_level'] ?? 0.0);
+            $tc = (float) ($currSetup['tc_level'] ?? 0.0);
+            $bestSetup = is_array($facts['driver_profile']['best_recorded_setup'] ?? null) ? $facts['driver_profile']['best_recorded_setup'] : null;
+
+            $parts = [];
+            if ($bb > 30.0) {
+                $bbTxt = number_format($bb, 1, ',', '');
+                $parts[] = "Llevas el reparto de frenada en {$bbTxt} por ciento";
+                if ($tc > 0) {
+                    $parts[] = 'control de tracción al '.(int) round($tc);
+                }
+                if ($abs > 0) {
+                    $parts[] = 'ABS al '.(int) round($abs);
+                }
+                $line = implode(', ', $parts).'.';
+                if ($bestSetup !== null && isset($bestSetup['brake_bias_pct'])) {
+                    $bestBB = number_format((float) $bestSetup['brake_bias_pct'], 1, ',', '');
+                    $line .= " Tu mejor vuelta aquí fue con {$bestBB}.";
+                }
+
+                return ['reply_text' => $line, 'pit_commands' => []];
+            }
+
+            if ($bestSetup !== null && isset($bestSetup['brake_bias_pct'])) {
+                $bestBB = number_format((float) $bestSetup['brake_bias_pct'], 1, ',', '');
+
+                return [
+                    'reply_text' => "Tu mejor registro aquí lo marcaste con reparto de frenada en {$bestBB} por ciento.",
+                    'pit_commands' => [],
+                ];
+            }
+        }
+
+        // 6. Current Pit Box status
         if (preg_match('/(box|marcado|preparado|ruedas llevo)/', $low)) {
             $svFlags = (int) ($raceCtx['pit_sv_flags'] ?? 0);
             $svFuel = (int) round((float) ($raceCtx['pit_sv_fuel_l'] ?? 0.0));
@@ -477,7 +515,7 @@ PROMPT;
      * @param  array<string, mixed>  $raceCtx
      * @return array<string, mixed>
      */
-    private function buildLiveStrategicFacts(?DrivingSession $session, ?Track $track, array $raceCtx): array
+    private function buildLiveStrategicFacts(User $user, ?DrivingSession $session, ?Track $track, array $raceCtx): array
     {
         $lastLap = $session !== null
             ? Lap::query()->where('driving_session_id', $session->id)->where('is_complete', true)->latest('id')->first()
@@ -493,11 +531,16 @@ PROMPT;
                 ->avg('fuel_used_l')
             : null;
 
+        $carName = (string) ($raceCtx['car_name'] ?? $session?->car_name ?? $lastLap?->car_name ?? '');
+        $personalFuel = ($track !== null && $carName !== '')
+            ? $this->driverProfile->resolvePersonalFuelPerLap($user, $track, $carName)
+            : null;
+
         $effFuelPerLap = $avgFuel !== null
             ? round((float) $avgFuel, 3)
             : (($lastLap?->fuel_used_l !== null && $lastLap->fuel_used_l > 0.15)
                 ? (float) $lastLap->fuel_used_l
-                : max(1.6, round(($track?->length_km ?? 5.0) * 0.50, 2)));
+                : ($personalFuel ?? max(1.6, round(($track?->length_km ?? 5.0) * 0.50, 2))));
 
         $estLapMs = $session?->best_lap_time_ms ?? $lastLap?->lap_time_ms ?? (int) round((($track?->length_km ?? 5.0) * 1000.0 / 48.0) * 1000.0);
         $lapsRemain = $this->raceStrategy->estimateRemainingLaps($raceCtx, $estLapMs);
@@ -505,14 +548,17 @@ PROMPT;
         $fuelCapacityLaps = $effFuelPerLap > 0.1 ? round($fuelLevelL / $effFuelPerLap, 2) : 0.0;
         $refuelL = $this->raceStrategy->computeRefuelLiters($lapsRemain, $effFuelPerLap, $fuelLevelL);
         $shortfallL = $lapsRemain !== null ? round(max(0.0, ($lapsRemain * $effFuelPerLap) - $fuelLevelL), 2) : 0.0;
+        $trackTempC = (float) ($raceCtx['track_temp_c'] ?? $session?->avg_track_temp_c ?? 25.0);
 
         return [
             'session_type' => $raceCtx['session_type'] ?? 'practice',
             'class_position' => $raceCtx['class_position'] ?? null,
             'gap_ahead_s' => $raceCtx['gap_ahead_s'] ?? null,
             'ahead_last_lap_ms' => $raceCtx['ahead_last_lap_ms'] ?? null,
+            'ahead_rival' => $raceCtx['ahead_rival'] ?? null,
             'gap_behind_s' => $raceCtx['gap_behind_s'] ?? null,
             'behind_last_lap_ms' => $raceCtx['behind_last_lap_ms'] ?? null,
+            'behind_rival' => $raceCtx['behind_rival'] ?? null,
             'last_lap_ms' => $lastLap?->lap_time_ms,
             'best_lap_ms' => $session?->best_lap_time_ms,
             'fuel_level_l' => round($fuelLevelL, 2),
@@ -529,7 +575,9 @@ PROMPT;
             'player_compound' => ((int) ($raceCtx['player_compound'] ?? 0)) >= 1 ? 'wet' : 'dry',
             'dry_cars_avg_lap_ms' => $raceCtx['dry_cars_avg_lap_ms'] ?? null,
             'wet_cars_avg_lap_ms' => $raceCtx['wet_cars_avg_lap_ms'] ?? null,
-            'track_temp_c' => $raceCtx['track_temp_c'] ?? $session?->avg_track_temp_c ?? 25.0,
+            'track_temp_c' => $trackTempC,
+            'live_setup' => $raceCtx['setup'] ?? null,
+            'driver_profile' => $this->driverProfile->buildVoiceProfileContext($user, $track, $carName, $trackTempC),
         ];
     }
 

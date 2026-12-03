@@ -113,6 +113,18 @@ async function testRadioPreview() {
     }
 }
 
+const syncingHistory = ref(false);
+
+function syncGarage61History() {
+    syncingHistory.value = true;
+    router.post('/settings/garage61/sync-history', {}, {
+        preserveScroll: true,
+        onFinish: () => {
+            syncingHistory.value = false;
+        },
+    });
+}
+
 function saveGarage61() {
     g61Form.put('/settings/garage61', {
         onSuccess: () => {
@@ -373,6 +385,28 @@ function revoke(id) {
                         <div class="text-zinc-300">Piloto G61: <strong class="text-white">{{ profile.garage61_status.driver }}</strong> · Plan: <span class="uppercase text-emerald-400">{{ profile.garage61_status.plan }}</span></div>
                         <div class="text-zinc-400">Equipos: <span class="text-zinc-200">{{ profile.garage61_status.teams?.join(', ') || 'Ninguno' }}</span></div>
                     </template>
+                </div>
+
+                <!-- Personal Driver DNA & Garage 61 History Sync -->
+                <div class="mb-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3.5 text-xs space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-semibold text-emerald-300">ADN del Piloto (Ingeniero Adaptativo)</span>
+                        <span v-if="profile.driver_dna?.g61_synced_at" class="text-[11px] text-zinc-400">Sync G61: {{ profile.driver_dna.g61_synced_at }}</span>
+                    </div>
+                    <p class="text-zinc-300 leading-relaxed">
+                        Memoria activa: <strong>{{ profile.driver_dna?.laps_analyzed || 0 }}</strong> vueltas limpias aprendidas ·
+                        <strong>{{ profile.driver_dna?.combos_learned || 0 }}</strong> consumos reales ·
+                        <strong>{{ profile.driver_dna?.setups_saved || 0 }}</strong> setups óptimos (Brake Bias / TC / ABS).
+                    </p>
+                    <button
+                        v-if="profile.garage61_connected"
+                        type="button"
+                        :disabled="syncingHistory"
+                        @click="syncGarage61History"
+                        class="w-full py-2 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-emerald-300 font-semibold text-xs transition cursor-pointer"
+                    >
+                        {{ syncingHistory ? 'Analizando historial en Garage 61...' : '↻ Sincronizar todo mi historial de piloto desde Garage 61' }}
+                    </button>
                 </div>
 
                 <form @submit.prevent="saveGarage61" class="space-y-4">

@@ -174,7 +174,7 @@ class Garage61ClientService
             'limit' => 40,
         ], $query), static fn ($v) => $v !== null && $v !== '');
 
-        if (empty($params['tracks'])) {
+        if (empty($params['tracks']) && ($params['drivers'] ?? '') !== 'me') {
             throw new RuntimeException('No se pudo mapear el circuito en Garage 61. Selecciónalo en el desplegable de G61.');
         }
 

@@ -204,6 +204,9 @@ type VarIndex struct {
 	PitSvFlags            varSlot
 	PitSvFuel             varSlot
 	PitSvTireCompound     varSlot
+	DCBrakeBias           varSlot
+	DCABS                 varSlot
+	DCTractionControl     varSlot
 
 	// 64-car live grid telemetry arrays (for race combat mute, rival pace, crossover & hazard radar)
 	CarIdxLapDistPct    varSlot
@@ -215,6 +218,7 @@ type VarIndex struct {
 	CarIdxLastLapTime   varSlot
 	CarIdxBestLapTime   varSlot
 	CarIdxLap           varSlot
+	CarIdxSessionFlags  varSlot
 
 	// Pit-box / garage tyre pyrometer channels (unlocked by iRacing upon stopping in pits/garage)
 	LFtempCL varSlot
@@ -352,6 +356,14 @@ func IndexVariables(mem []byte, hdr *Header) (*VarIndex, error) {
 			idx.PitSvFuel = slot
 		case "PitSvTireCompound":
 			idx.PitSvTireCompound = slot
+		case "dcBrakeBias":
+			idx.DCBrakeBias = slot
+		case "dcABS":
+			idx.DCABS = slot
+		case "dcTractionControl", "dcTractionControlToggle":
+			if !idx.DCTractionControl.present {
+				idx.DCTractionControl = slot
+			}
 		case "CarIdxLapDistPct":
 			idx.CarIdxLapDistPct = slot
 		case "CarIdxEstTime":
@@ -370,6 +382,8 @@ func IndexVariables(mem []byte, hdr *Header) (*VarIndex, error) {
 			idx.CarIdxBestLapTime = slot
 		case "CarIdxLap":
 			idx.CarIdxLap = slot
+		case "CarIdxSessionFlags":
+			idx.CarIdxSessionFlags = slot
 		case "LFtempCL":
 			idx.LFtempCL = slot
 		case "LFtempCM":
@@ -554,25 +568,22 @@ func ReadFrameFromMemory(mem []byte, idx *VarIndex, out *telemetry.RawFrame) (bo
 		} else {
 			out.AirTempC = 0
 		}
-		// In irsdk_TrackWetness: 0=Unknown, 1=Dry, 2..7=MostlyDry..ExtremelyWet
-		isWet := false
+		// In irsdk_TrackWetness: 0=Unknown, 1=Dry, 2=MostlyDry, 3=VeryLightlyWet, 4=LightlyWet..7=ExtremelyWet.
+		// IMPORTANT: WeatherDeclaredWet in iRacing stays true permanently once Race Control allows wet tyres,
+		// and rawW 2..3 (MostlyDry / VeryLightlyWet) represents a dry racing groove with damp edges!
+		var rawWetness int32
 		out.TrackWetnessLevel = 0
 		if idx.TrackWetness.present {
-			rawW := readInt32(row, idx.TrackWetness)
-			if rawW >= 2 {
-				isWet = true
-				out.TrackWetnessLevel = rawW - 1 // 1=MostlyDry .. 6=ExtremelyWet
+			rawWetness = readInt32(row, idx.TrackWetness)
+			if rawWetness >= 2 {
+				out.TrackWetnessLevel = rawWetness - 1 // 1=MostlyDry, 2=VeryLightlyWet, 3=LightlyWet..6=ExtremelyWet
 			}
 		}
+		//WeatherDeclaredWet indicates legal permission for rain tyres, NOT actual wet asphalt!
 		out.WeatherDeclaredWet = idx.WeatherDeclaredWet.present && readBool(row, idx.WeatherDeclaredWet)
-		if out.WeatherDeclaredWet {
-			isWet = true
-		}
+
 		if idx.Precipitation.present {
 			out.Precipitation = readFloat32(row, idx.Precipitation)
-			if out.Precipitation >= 0.08 {
-				isWet = true
-			}
 		} else {
 			out.Precipitation = 0
 		}
@@ -581,7 +592,8 @@ func ReadFrameFromMemory(mem []byte, idx *VarIndex, out *telemetry.RawFrame) (bo
 		} else {
 			out.WindVelMS = 0
 		}
-		out.IsWet = isWet
+		// Track is genuinely wet only when surface moisture >= LightlyWet (raw >= 4) OR active rain is falling!
+		out.IsWet = rawWetness >= 4 || (out.Precipitation >= 0.06 && rawWetness >= 3) || out.Precipitation >= 0.15
 
 		if idx.PlayerCarTeamIncidents.present && out.IncidentCount == 0 {
 			out.IncidentCount = readInt32(row, idx.PlayerCarTeamIncidents)
@@ -663,6 +675,21 @@ func ReadFrameFromMemory(mem []byte, idx *VarIndex, out *telemetry.RawFrame) (bo
 		} else {
 			out.PitSvCompound = 0
 		}
+		if idx.DCBrakeBias.present {
+			out.DCBrakeBias = readFloat32(row, idx.DCBrakeBias)
+		} else {
+			out.DCBrakeBias = 0
+		}
+		if idx.DCABS.present {
+			out.DCABS = readFloat32(row, idx.DCABS)
+		} else {
+			out.DCABS = 0
+		}
+		if idx.DCTractionControl.present {
+			out.DCTractionControl = readFloat32(row, idx.DCTractionControl)
+		} else {
+			out.DCTractionControl = 0
+		}
 
 		// 64-car live grid telemetry arrays (zero-allocation fixed-size stack copy)
 		if idx.CarIdxLapDistPct.present {
@@ -676,6 +703,7 @@ func ReadFrameFromMemory(mem []byte, idx *VarIndex, out *telemetry.RawFrame) (bo
 			readFloat32Array64(row, idx.CarIdxLastLapTime, &out.CarIdxLastLapTime)
 			readFloat32Array64(row, idx.CarIdxBestLapTime, &out.CarIdxBestLapTime)
 			readInt32Array64(row, idx.CarIdxLap, &out.CarIdxLap)
+			readInt32Array64(row, idx.CarIdxSessionFlags, &out.CarIdxSessionFlags)
 		} else {
 			out.HasGridArrays = false
 		}
@@ -835,6 +863,7 @@ func ParseSessionInfoYAML(raw []byte) telemetry.SessionMetadata {
 	inDriversList := false
 	inSectorsList := false
 	inSessionsList := false
+	inCarSetup := false
 
 	lines := strings.Split(string(raw), "\n")
 	for _, line := range lines {
@@ -848,6 +877,7 @@ func ParseSessionInfoYAML(raw []byte) telemetry.SessionMetadata {
 			inDriversList = false
 			inSectorsList = false
 			inSessionsList = false
+			inCarSetup = trimmed == "CarSetup:"
 			currentCarIdx = -2
 			currentSessionNum = -1
 			continue
@@ -893,6 +923,28 @@ func ParseSessionInfoYAML(raw []byte) telemetry.SessionMetadata {
 		}
 		key := strings.TrimSpace(trimmed[:colonIdx])
 		val := strings.Trim(strings.TrimSpace(trimmed[colonIdx+1:]), `"'`)
+
+		if inCarSetup {
+			switch key {
+			case "BrakeBias", "BrakePressureBias":
+				if f := parseLeadingFloat(val); f > 30.0 && f < 80.0 {
+					meta.Setup.BrakeBiasPct = f
+				}
+			case "ABS", "ABSSetting", "InCarABS":
+				if f := parseLeadingFloat(val); f >= 0 && f <= 20 {
+					meta.Setup.ABSLevel = f
+				}
+			case "TractionControl", "TCSetting", "TC1", "InCarTC":
+				if f := parseLeadingFloat(val); f >= 0 && f <= 20 {
+					meta.Setup.TCLevel = f
+				}
+			case "WingSetting", "RearWing", "WingAngle":
+				if meta.Setup.WingSetting == "" {
+					meta.Setup.WingSetting = val
+				}
+			}
+			continue
+		}
 
 		if inSectorsList {
 			if key == "SectorStartPct" {
@@ -961,7 +1013,28 @@ func ParseSessionInfoYAML(raw []byte) telemetry.SessionMetadata {
 			if v, err := strconv.Atoi(val); err == nil {
 				currentCarIdx = v
 			}
+		case "UserName":
+			if currentCarIdx >= 0 && currentCarIdx < telemetry.MaxSimCars {
+				meta.CarDriverNames[currentCarIdx] = val
+			}
+		case "CarNumber":
+			if currentCarIdx >= 0 && currentCarIdx < telemetry.MaxSimCars {
+				meta.CarNumbers[currentCarIdx] = val
+			}
+		case "IRating":
+			if currentCarIdx >= 0 && currentCarIdx < telemetry.MaxSimCars {
+				if v, err := strconv.Atoi(val); err == nil {
+					meta.CarIRatings[currentCarIdx] = v
+				}
+			}
+		case "LicString":
+			if currentCarIdx >= 0 && currentCarIdx < telemetry.MaxSimCars {
+				meta.CarLicStrings[currentCarIdx] = val
+			}
 		case "CarScreenName":
+			if currentCarIdx >= 0 && currentCarIdx < telemetry.MaxSimCars {
+				meta.CarScreenNames[currentCarIdx] = val
+			}
 			if driverCarIdx >= 0 && currentCarIdx == driverCarIdx {
 				meta.CarName = val
 			}
@@ -995,6 +1068,27 @@ func ParseSessionInfoYAML(raw []byte) telemetry.SessionMetadata {
 		meta.TrackSlug = slugify(meta.TrackName)
 	}
 	return meta
+}
+
+func parseLeadingFloat(raw string) float32 {
+	clean := strings.TrimSpace(raw)
+	end := 0
+	for end < len(clean) {
+		c := clean[end]
+		if (c >= '0' && c <= '9') || c == '.' || c == '-' {
+			end++
+		} else {
+			break
+		}
+	}
+	if end == 0 {
+		return -1
+	}
+	v, err := strconv.ParseFloat(clean[:end], 32)
+	if err != nil {
+		return -1
+	}
+	return float32(v)
 }
 
 func normalizeSessionType(raw string) string {

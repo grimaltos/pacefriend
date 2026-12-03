@@ -194,6 +194,15 @@ func TestLocalConfigVolumeAndPTTWAVEncoding(t *testing.T) {
 		t.Fatalf("unexpected persisted PTT label: %s", reloaded.EffectivePTT().Label)
 	}
 
+	// Verify modern USB HID steering-wheel binding (e.g. button 45 > 32 limit of legacy joyGetPosEx)
+	_ = config.SaveAdjacent(func(fc *config.FileConfig) {
+		fc.PTT = config.PTTConfig{DeviceType: "hid", VendorID: 0x0EB7, ProductID: 0x0020, Button: 44, Label: "Volante (0EB7:0020) · Botón 45"}
+	})
+	reloadedHID := config.LoadAdjacent().EffectivePTT()
+	if reloadedHID.DeviceType != "hid" || reloadedHID.Button != 44 || reloadedHID.VendorID != 0x0EB7 {
+		t.Fatalf("expected persisted HID PTT binding, got %+v", reloadedHID)
+	}
+
 	wav := ptt.SynthesizeToneWAV(1000, 100, 0.5)
 	if !bytes.HasPrefix(wav, []byte("RIFF")) || len(wav) <= 44 {
 		t.Fatalf("expected valid RIFF WAV buffer, len=%d", len(wav))

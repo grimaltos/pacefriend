@@ -11,14 +11,29 @@ var saveMu sync.Mutex
 
 // PTTConfig stores the user's local Push-To-Talk button assignment (steering wheel / button box / keyboard).
 type PTTConfig struct {
-	DeviceType string `json:"device_type,omitempty"` // "keyboard" or "joystick"
+	DeviceType string `json:"device_type,omitempty"` // "hid", "joystick", or "keyboard"
 	JoystickID int    `json:"joystick_id,omitempty"` // 0..15 for winmm joystick port
-	Button     int    `json:"button,omitempty"`      // 0..31 button index (joystick) or Win32 VK code (keyboard)
+	VendorID   uint32 `json:"vendor_id,omitempty"`   // USB HID VendorID for Raw Input wheel/button-box
+	ProductID  uint32 `json:"product_id,omitempty"`  // USB HID ProductID for Raw Input wheel/button-box
+	Button     int    `json:"button,omitempty"`      // 0..255 button index (hid/joystick) or Win32 VK code (keyboard)
 	Label      string `json:"label,omitempty"`       // Human-readable label shown in System Tray
 }
 
 // EffectivePTT returns the configured PTT binding or a sensible default (Tecla F9) so radio Q&A works out-of-the-box.
 func (c FileConfig) EffectivePTT() PTTConfig {
+	if c.PTT.DeviceType == "hid" && c.PTT.Button >= 0 && c.PTT.Button < 256 {
+		lbl := c.PTT.Label
+		if lbl == "" {
+			lbl = "Volante/Botonera"
+		}
+		return PTTConfig{
+			DeviceType: "hid",
+			VendorID:   c.PTT.VendorID,
+			ProductID:  c.PTT.ProductID,
+			Button:     c.PTT.Button,
+			Label:      lbl,
+		}
+	}
 	if c.PTT.DeviceType == "joystick" && c.PTT.Button >= 0 && c.PTT.Button < 32 {
 		lbl := c.PTT.Label
 		if lbl == "" {

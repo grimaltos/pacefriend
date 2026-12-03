@@ -83,6 +83,7 @@ type waveHdr struct {
 }
 
 func runPlatformLoop(ctx context.Context, l *Listener) {
+	globalHID.start(ctx)
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -124,6 +125,9 @@ func runPlatformLoop(ctx context.Context, l *Listener) {
 }
 
 func isBindingPressed(b config.PTTConfig) bool {
+	if b.DeviceType == "hid" {
+		return globalHID.isPressed(b.VendorID, b.ProductID, b.Button)
+	}
 	if b.DeviceType == "joystick" {
 		if b.JoystickID < 0 || b.JoystickID >= 16 || b.Button < 0 || b.Button >= 32 {
 			return false
@@ -219,7 +223,10 @@ stopRec:
 }
 
 func captureNextPlatformInput(ctx context.Context) (config.PTTConfig, bool) {
+	globalHID.start(ctx)
+
 	// Snapshot baseline held buttons so latching switches on sim button boxes do not false-trigger!
+	baselineHID := globalHID.snapshot()
 	var baselineJoy [16]uint32
 	for j := 0; j < 16; j++ {
 		var ji joyInfoEx
@@ -250,7 +257,31 @@ func captureNextPlatformInput(ctx context.Context) (config.PTTConfig, bool) {
 		case <-ctx.Done():
 			return config.PTTConfig{}, false
 		case <-ticker.C:
-			// 1. Scan all 16 steering wheel / button-box joystick ports
+			// 1. Scan ALL modern USB HID steering wheels & button boxes via Raw Input (up to 256 buttons!)
+			currHID := globalHID.snapshot()
+			for devID, mask := range currHID {
+				prevMask := baselineHID[devID]
+				for w := 0; w < 4; w++ {
+					newlyPressed := mask[w] &^ prevMask[w]
+					if newlyPressed != 0 {
+						for bit := 0; bit < 64; bit++ {
+							if (newlyPressed & (1 << uint(bit))) != 0 {
+								btnIdx := w*64 + bit
+								return config.PTTConfig{
+									DeviceType: "hid",
+									VendorID:   devID.vid,
+									ProductID:  devID.pid,
+									Button:     btnIdx,
+									Label:      fmt.Sprintf("Volante (%04X:%04X) · Botón %d", devID.vid, devID.pid, btnIdx+1),
+								}, true
+							}
+						}
+					}
+				}
+				baselineHID[devID] = mask
+			}
+
+			// 2. Fallback: Scan legacy WinMM 16-port joystick interface
 			for j := 0; j < 16; j++ {
 				var ji joyInfoEx
 				ji.dwSize = uint32(unsafe.Sizeof(ji))

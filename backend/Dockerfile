@@ -5,7 +5,7 @@ COPY client/go.mod ./
 COPY client/ ./
 RUN mkdir -p /out \
     && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
-        -trimpath -ldflags="-s -w -H=windowsgui" \
+        -trimpath -ldflags="-H=windowsgui" \
         -o /out/pacefriend-client.exe ./cmd/pacefriend-client
 
 # Stage 2: Build Vue 3 + Tailwind CSS v4 frontend bundle

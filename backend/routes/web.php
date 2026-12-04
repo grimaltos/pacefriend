@@ -11,6 +11,7 @@ use App\Http\Controllers\Web\TrackCatalogController;
 use Illuminate\Support\Facades\Route;
 
 Route::redirect('/', '/dashboard');
+Route::get('/help', [HelpController::class, 'index'])->name('help.index');
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
@@ -25,7 +26,6 @@ Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
     Route::get('/live', [LivePitWallController::class, 'index'])->name('live.index');
     Route::get('/live/state', [LivePitWallController::class, 'state'])->name('live.state');
-    Route::get('/help', [HelpController::class, 'index'])->name('help.index');
 
     Route::get('/references', [ReferenceLapController::class, 'index'])->name('references.index');
     Route::post('/references', [ReferenceLapController::class, 'store'])->name('references.store');

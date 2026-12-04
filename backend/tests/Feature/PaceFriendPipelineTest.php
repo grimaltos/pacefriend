@@ -1939,7 +1939,9 @@ class PaceFriendPipelineTest extends TestCase
             ->assertOk()
             ->assertJson(['ok' => true]);
 
-        // Verify Dashboard & Live Pit Wall endpoints render/return JSON cleanly
+        // Verify public /help works for guests & Dashboard/Live work for authenticated users
+        $this->app['auth']->forgetGuards();
+        $this->get('/help')->assertOk();
         $this->actingAs($user, 'web')->get('/dashboard')->assertOk();
         $this->actingAs($user, 'web')->get('/live')->assertOk();
         $this->actingAs($user, 'web')->get('/help')->assertOk();

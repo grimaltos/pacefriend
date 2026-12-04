@@ -45,6 +45,9 @@ function submit() {
                 ¿Nuevo piloto?
                 <Link href="/register" class="text-emerald-400 hover:underline font-medium">Crea tu cuenta aquí</Link>
             </p>
+            <p class="text-xs text-zinc-500 mt-2.5 text-center">
+                <Link href="/help" class="hover:text-emerald-300 transition">¿Qué es PaceFriend? Ver Guía y Funciones →</Link>
+            </p>
         </div>
     </div>
 </template>

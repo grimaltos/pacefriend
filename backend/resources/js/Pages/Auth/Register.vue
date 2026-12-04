@@ -66,6 +66,9 @@ function submit() {
                 ¿Ya tienes cuenta?
                 <Link href="/login" class="text-emerald-400 hover:underline font-medium">Inicia sesión</Link>
             </p>
+            <p class="text-xs text-zinc-500 mt-2.5 text-center">
+                <Link href="/help" class="hover:text-emerald-300 transition">Explorar Guía y Funciones antes de registrarte →</Link>
+            </p>
         </div>
     </div>
 </template>

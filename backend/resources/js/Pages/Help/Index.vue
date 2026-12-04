@@ -1,6 +1,9 @@
 <script setup>
-import { Head, Link } from '@inertiajs/vue3';
+import { Head, Link, usePage } from '@inertiajs/vue3';
+import { computed } from 'vue';
 import AppLayout from '../../Layouts/AppLayout.vue';
+
+const user = computed(() => usePage().props.auth?.user);
 
 const voiceCommands = [
     {
@@ -30,8 +33,8 @@ const voiceCommands = [
                 <h1 class="text-2xl sm:text-3xl font-bold text-white">Cómo funciona PaceFriend</h1>
                 <p class="text-sm text-zinc-400 mt-1">Tu Ingeniero de Pista y Carrera en español para iRacing, sin configurar telemetrías ni hojas de cálculo.</p>
             </div>
-            <Link href="/settings" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-semibold transition shrink-0">
-                Ir a Ajustes &amp; App →
+            <Link :href="user ? '/settings' : '/register'" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-semibold transition shrink-0">
+                {{ user ? 'Ir a Ajustes & App →' : 'Crear Cuenta Gratis →' }}
             </Link>
         </div>
 

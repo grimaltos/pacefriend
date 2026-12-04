@@ -49,12 +49,12 @@ function logout() {
         <header class="border-b border-zinc-800/80 bg-zinc-900/75 backdrop-blur sticky top-0 z-30">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
                 <div class="flex items-center gap-6">
-                    <Link href="/dashboard" class="flex items-center gap-2.5 shrink-0">
+                    <Link :href="user ? '/dashboard' : '/help'" class="flex items-center gap-2.5 shrink-0">
                         <span class="w-2.5 h-7 rounded-sm bg-emerald-500 inline-block shadow-sm shadow-emerald-500/40"></span>
                         <span class="font-bold tracking-tight text-lg text-white">PACE<span class="text-emerald-400">FRIEND</span></span>
                     </Link>
 
-                    <nav class="hidden lg:flex items-center gap-1 text-sm font-medium">
+                    <nav v-if="user" class="hidden lg:flex items-center gap-1 text-sm font-medium">
                         <Link
                             v-for="item in navItems"
                             :key="item.href"
@@ -75,31 +75,41 @@ function logout() {
                 </div>
 
                 <div class="flex items-center gap-3 text-sm">
-                    <div class="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full border border-zinc-800 bg-zinc-900 text-xs">
-                        <span :class="clientOnline ? (inSession ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400') : 'bg-zinc-600'" class="w-2 h-2 rounded-full"></span>
-                        <span class="text-zinc-300 max-w-[200px] truncate">{{ clientBadgeText }}</span>
-                    </div>
+                    <template v-if="user">
+                        <div class="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full border border-zinc-800 bg-zinc-900 text-xs">
+                            <span :class="clientOnline ? (inSession ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400') : 'bg-zinc-600'" class="w-2 h-2 rounded-full"></span>
+                            <span class="text-zinc-300 max-w-[200px] truncate">{{ clientBadgeText }}</span>
+                        </div>
 
-                    <div v-if="user" class="text-right hidden xl:block">
-                        <div class="text-xs text-zinc-400">Radio: <span class="text-emerald-400 font-semibold">{{ user.effective_callsign }}</span></div>
-                        <div class="text-[11px] text-zinc-500">{{ user.email }}</div>
-                    </div>
+                        <div class="text-right hidden xl:block">
+                            <div class="text-xs text-zinc-400">Radio: <span class="text-emerald-400 font-semibold">{{ user.effective_callsign }}</span></div>
+                            <div class="text-[11px] text-zinc-500">{{ user.email }}</div>
+                        </div>
 
-                    <button @click="logout" class="hidden sm:inline-block px-3 py-1.5 rounded-lg border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 text-xs cursor-pointer">
-                        Salir
-                    </button>
+                        <button @click="logout" class="hidden sm:inline-block px-3 py-1.5 rounded-lg border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 text-xs cursor-pointer">
+                            Salir
+                        </button>
 
-                    <button
-                        type="button"
-                        @click="mobileOpen = !mobileOpen"
-                        class="lg:hidden p-2 rounded-lg border border-zinc-800 text-zinc-300 hover:text-white hover:bg-zinc-800 cursor-pointer"
-                        aria-label="Abrir menú"
-                    >
-                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path v-if="!mobileOpen" stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-                            <path v-else stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                    </button>
+                        <button
+                            type="button"
+                            @click="mobileOpen = !mobileOpen"
+                            class="lg:hidden p-2 rounded-lg border border-zinc-800 text-zinc-300 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                            aria-label="Abrir menú"
+                        >
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path v-if="!mobileOpen" stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+                                <path v-else stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                        </button>
+                    </template>
+                    <template v-else>
+                        <Link href="/login" class="px-3.5 py-1.5 rounded-lg border border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700 text-xs font-medium">
+                            Iniciar Sesión
+                        </Link>
+                        <Link href="/register" class="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold transition">
+                            Crear Cuenta Gratis
+                        </Link>
+                    </template>
                 </div>
             </div>
 

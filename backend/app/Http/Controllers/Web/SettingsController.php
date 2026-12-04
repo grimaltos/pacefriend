@@ -12,6 +12,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Http;
 use Inertia\Inertia;
 use Inertia\Response;
 use RuntimeException;
@@ -170,6 +171,39 @@ class SettingsController extends Controller
         $preview = $radioEngineer->buildPreviewClip($request->user(), $validated);
 
         return response()->json($preview);
+    }
+
+    public function testGroq(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $groqKey = $user->resolveGroqApiKey();
+        if ($groqKey === null) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'No hay ninguna clave de Groq guardada todavía. Pega tu clave gsk_... y guarda la configuración.',
+            ], 422);
+        }
+
+        $baseUrl = rtrim((string) config('pacefriend.groq.base_url', 'https://api.groq.com/openai/v1'), '/');
+        try {
+            $resp = Http::timeout(6)->withToken($groqKey)->get("{$baseUrl}/models");
+            if ($resp->successful()) {
+                return response()->json([
+                    'ok' => true,
+                    'message' => 'Conexión con Groq OK (Whisper + Llama 3.3 listos).',
+                ]);
+            }
+
+            return response()->json([
+                'ok' => false,
+                'message' => "Groq rechazó la clave (HTTP {$resp->status()}). Revísala en console.groq.com.",
+            ], 422);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'No se pudo conectar con api.groq.com: '.$e->getMessage(),
+            ], 502);
+        }
     }
 
     public function redirectToGarage61(Request $request, Garage61OAuthService $g61OAuth): RedirectResponse

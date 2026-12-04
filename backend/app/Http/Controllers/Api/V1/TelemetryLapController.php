@@ -638,6 +638,15 @@ class TelemetryLapController extends Controller
 
         // Feed PaceFriend's collective anonymized pool, personal adaptive DriverProfile, G-profile & coaching feedback loop!
         $setupSnap = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : [];
+        if (isset($raceCtx['min_front_ride_mm']) && (float) $raceCtx['min_front_ride_mm'] > 0) {
+            $setupSnap['min_front_ride_mm'] = round((float) $raceCtx['min_front_ride_mm'], 1);
+        }
+        if (isset($raceCtx['min_rear_ride_mm']) && (float) $raceCtx['min_rear_ride_mm'] > 0) {
+            $setupSnap['min_rear_ride_mm'] = round((float) $raceCtx['min_rear_ride_mm'], 1);
+        }
+        if (isset($raceCtx['max_speed_kmh']) && (float) $raceCtx['max_speed_kmh'] > 0) {
+            $setupSnap['max_speed_kmh'] = round((float) $raceCtx['max_speed_kmh'], 1);
+        }
         $this->communityKnowledge->recordCoachingOutcome($lap, $previousPlan);
         $this->driverProfile->learnFromLap($user, $session, $track, $lap, $previousPlan, $setupSnap);
         if (! $inTraffic) {

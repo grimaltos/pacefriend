@@ -1890,4 +1890,53 @@ class PaceFriendPipelineTest extends TestCase
         $this->assertStringContainsString('pierdes', $voiceDeg->json('reply_text'));
         $this->assertStringContainsString('décimas por vuelta', $voiceDeg->json('reply_text'));
     }
+
+    public function test_bottoming_wing_balance_setup_and_groq_connection_test_endpoint(): void
+    {
+        $user = User::factory()->create(['name' => 'Vicent Grimaltos', 'driver_callsign' => 'Vicent']);
+        $token = $user->createToken('bottoming-test')->plainTextToken;
+        $headers = ['Authorization' => "Bearer {$token}"];
+
+        // Practice lap with front bottoming (2.8mm) + wing_setting + symptom understeer + low top speed (246 km/h)
+        $this->postJson('/api/v1/telemetry/lap', [
+            'track_slug' => 'spa-up',
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'session_id' => 99800,
+            'sub_session_id' => 99801,
+            'lap_number' => 1,
+            'lap_time_ms' => 139800,
+            'is_clean' => true,
+            'track_temp_c' => 25.0,
+            'samples' => $this->buildDriverEarlyBrakingSamples(139800),
+            'race_context' => [
+                'session_type' => 'practice',
+                'min_front_ride_mm' => 2.8,
+                'max_speed_kmh' => 246.0,
+                'setup' => [
+                    'brake_bias_pct' => 54.5,
+                    'lf_ride_mm' => 52.0,
+                    'wing_setting' => '6 deg',
+                ],
+            ],
+        ], $headers)->assertCreated();
+
+        $botResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Se va de morro en rápida, ¿qué toco en el setup?',
+            'race_context' => ['session_type' => 'practice'],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('dos milímetros la altura delantera', $botResp->json('reply_text'));
+        $this->assertStringContainsString('alerón trasero', $botResp->json('reply_text'));
+
+        // Test Groq connection endpoint
+        Http::fake([
+            'https://api.groq.com/openai/v1/models' => Http::response(['data' => [['id' => 'llama-3.3-70b-versatile']]], 200),
+        ]);
+        $user->forceFill(['preferences' => ['groq_api_key_enc' => \Illuminate\Support\Facades\Crypt::encryptString('gsk_valid_test')]])->save();
+
+        $this->app['auth']->forgetGuards();
+        $this->actingAs($user, 'web')
+            ->postJson('/settings/radio/test-groq')
+            ->assertOk()
+            ->assertJson(['ok' => true]);
+    }
 }

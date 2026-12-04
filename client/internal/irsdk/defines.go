@@ -237,6 +237,12 @@ type VarIndex struct {
 	RRtempCM varSlot
 	RRtempCR varSlot
 	RRtempM  varSlot
+
+	// Ride height channels (meters) for aerodynamic & compression bottoming detection
+	LFrideHeight varSlot
+	RFrideHeight varSlot
+	LRrideHeight varSlot
+	RRrideHeight varSlot
 }
 
 // IndexVariables parses the irsdk_varHeader table and resolves byte offsets for all
@@ -416,6 +422,14 @@ func IndexVariables(mem []byte, hdr *Header) (*VarIndex, error) {
 			idx.RRtempCR = slot
 		case "RRtempM":
 			idx.RRtempM = slot
+		case "LFrideHeight":
+			idx.LFrideHeight = slot
+		case "RFrideHeight":
+			idx.RFrideHeight = slot
+		case "LRrideHeight":
+			idx.LRrideHeight = slot
+		case "RRrideHeight":
+			idx.RRrideHeight = slot
 		}
 	}
 
@@ -718,6 +732,10 @@ func ReadFrameFromMemory(mem []byte, idx *VarIndex, out *telemetry.RawFrame) (bo
 			readSlotTempC(row, idx.LRtempCL), readSlotTempC(row, idx.LRtempCM), readSlotTempC(row, idx.LRtempCR),
 			readSlotTempC(row, idx.RRtempCL), readSlotTempC(row, idx.RRtempCM), readSlotTempC(row, idx.RRtempCR),
 		}
+		out.LFRideHeightM = readFloat32(row, idx.LFrideHeight)
+		out.RFRideHeightM = readFloat32(row, idx.RFrideHeight)
+		out.LRRideHeightM = readFloat32(row, idx.LRrideHeight)
+		out.RRRideHeightM = readFloat32(row, idx.RRrideHeight)
 
 		// Re-read tickCount for this buffer slot to ensure iRacing did not overwrite
 		// the buffer mid-read (lock-free optimistic concurrency check).

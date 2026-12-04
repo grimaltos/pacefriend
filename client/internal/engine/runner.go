@@ -81,6 +81,9 @@ type Runner struct {
 	pitDebriefSent        bool
 	pitStoppedTicks       int
 	stintLaps             int
+	lapMinFrontRideMM     float32
+	lapMinRearRideMM      float32
+	lapMaxSpeedKmh        float32
 
 	// Official iRacing sector (partial) tracking
 	secNum         int
@@ -253,6 +256,9 @@ func (r *Runner) ProcessFrame(now time.Time, frame *telemetry.RawFrame) (stop bo
 		r.fullFlyingLap = crossedFinishLine && currLap >= 1
 		r.lapDirty = onPitRoad || (frame.Sample.Flags&telemetry.FlagOffTrack != 0)
 		r.lapHadTraffic = rc.InTraffic
+		r.lapMinFrontRideMM = 0
+		r.lapMinRearRideMM = 0
+		r.lapMaxSpeedKmh = 0
 		r.lapStartTimeSec = frame.SessionTimeSec
 		r.lapStartWall = now
 		r.lapStartIncidents = frame.IncidentCount
@@ -743,6 +749,32 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 	if rc.SessionType == "race" && ((rc.GapAheadSec > 0.05 && rc.GapAheadSec < 1.35) || (rc.GapBehindSec > 0.05 && rc.GapBehindSec < 0.90)) {
 		rc.InTraffic = true
 	}
+
+	if frame.IsOnTrack && (frame.Sample.Flags&telemetry.FlagOnPitRoad) == 0 && frame.Sample.Speed > 30.0 {
+		spdKmh := frame.Sample.Speed * 3.6
+		if spdKmh > r.lapMaxSpeedKmh {
+			r.lapMaxSpeedKmh = spdKmh
+		}
+		for _, rh := range [2]float32{frame.LFRideHeightM, frame.RFRideHeightM} {
+			if rh > -0.05 && rh < 0.25 {
+				mm := rh * 1000.0
+				if r.lapMinFrontRideMM == 0 || mm < r.lapMinFrontRideMM {
+					r.lapMinFrontRideMM = mm
+				}
+			}
+		}
+		for _, rh := range [2]float32{frame.LRRideHeightM, frame.RRRideHeightM} {
+			if rh > -0.05 && rh < 0.25 {
+				mm := rh * 1000.0
+				if r.lapMinRearRideMM == 0 || mm < r.lapMinRearRideMM {
+					r.lapMinRearRideMM = mm
+				}
+			}
+		}
+	}
+	rc.MinFrontRideMM = r.lapMinFrontRideMM
+	rc.MinRearRideMM = r.lapMinRearRideMM
+	rc.MaxSpeedKmh = r.lapMaxSpeedKmh
 
 	return rc, hazardMeters
 }

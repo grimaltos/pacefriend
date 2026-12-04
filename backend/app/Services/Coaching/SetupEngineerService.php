@@ -155,6 +155,59 @@ class SetupEngineerService
             }
         }
 
+        // 4. Aerodynamic Bottoming Detection (RideHeight) & Wing Balance
+        $minFrontRide = (float) ($setup['min_front_ride_mm'] ?? 0.0);
+        $minRearRide = (float) ($setup['min_rear_ride_mm'] ?? 0.0);
+        if ($minFrontRide > 0.0 && $minFrontRide <= 4.0) {
+            $currRide = isset($setup['lf_ride_mm']) ? number_format((float) $setup['lf_ride_mm'], 0).' mm' : 'Actual';
+            $recs[] = [
+                'priority' => $prio++,
+                'category' => 'Alturas / Bottoming',
+                'parameter' => 'Altura delantera (Front Ride Height)',
+                'current' => $currRide,
+                'suggested' => '+2 mm (o +1 clic muelle del.)',
+                'reason_es' => "El splitter delantero baja hasta {$minFrontRide} mm en compresión y hace tope (bottoming); subir 2 mm evita perder apoyo en rápida.",
+                'spoken_short' => 'sube dos milímetros la altura delantera porque haces tope en compresión',
+            ];
+        } elseif ($minRearRide > 0.0 && $minRearRide <= 5.0) {
+            $currRide = isset($setup['lr_ride_mm']) ? number_format((float) $setup['lr_ride_mm'], 0).' mm' : 'Actual';
+            $recs[] = [
+                'priority' => $prio++,
+                'category' => 'Alturas / Bottoming',
+                'parameter' => 'Altura trasera (Rear Ride Height)',
+                'current' => $currRide,
+                'suggested' => '+2 mm',
+                'reason_es' => "El difusor trasero cae hasta {$minRearRide} mm; subir 2 mm estabiliza el paso por compresiones rápidas.",
+                'spoken_short' => 'sube dos milímetros la altura trasera para evitar bottoming',
+            ];
+        }
+
+        $wing = trim((string) ($setup['wing_setting'] ?? ''));
+        $maxSpeed = (float) ($setup['max_speed_kmh'] ?? 0.0);
+        if ($wing !== '') {
+            if ($wantsMoreTraction || ($metrics['late_traction_ratio'] >= 0.45 && $maxSpeed >= 260.0)) {
+                $recs[] = [
+                    'priority' => $prio++,
+                    'category' => 'Aerodinámica',
+                    'parameter' => 'Alerón trasero (Wing)',
+                    'current' => $wing,
+                    'suggested' => '+1° / +1 clic',
+                    'reason_es' => 'Pérdida de apoyo trasero saliendo de curva con buena punta; +1 clic de ala estabiliza la trasera.',
+                    'spoken_short' => 'sube un punto el alerón trasero para ganar apoyo',
+                ];
+            } elseif ($wantsMoreTurnIn && $maxSpeed > 0.0 && $maxSpeed <= 252.0) {
+                $recs[] = [
+                    'priority' => $prio++,
+                    'category' => 'Aerodinámica',
+                    'parameter' => 'Alerón trasero (Wing)',
+                    'current' => $wing,
+                    'suggested' => '-1° / -1 clic',
+                    'reason_es' => "Velocidad punta contenida ({$maxSpeed} km/h) y subviraje; bajar 1 clic de ala libera el morro y da recta.",
+                    'spoken_short' => 'baja un clic de alerón trasero para liberar el morro y ganar punta',
+                ];
+            }
+        }
+
         if ($recs === [] && $bb > 30.0) {
             $bbCurr = number_format($bb, 1, ',', '').' %';
             $recs[] = [

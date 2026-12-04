@@ -51,7 +51,29 @@ const tokenForm = useForm({
 
 const previewLoading = ref(false);
 const previewError = ref('');
+const groqTestLoading = ref(false);
+const groqTestResult = ref(null);
 let activeAudio = null;
+
+async function testGroqConnection() {
+    groqTestLoading.value = true;
+    groqTestResult.value = null;
+    try {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        const xsrfCookie = document.cookie.split('; ').find((r) => r.startsWith('XSRF-TOKEN='))?.split('=')[1];
+        const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+        if (csrf) headers['X-CSRF-TOKEN'] = csrf;
+        else if (xsrfCookie) headers['X-XSRF-TOKEN'] = decodeURIComponent(xsrfCookie);
+
+        const resp = await fetch('/settings/radio/test-groq', { method: 'POST', headers });
+        const data = await resp.json();
+        groqTestResult.value = { ok: Boolean(data.ok), message: data.message };
+    } catch (e) {
+        groqTestResult.value = { ok: false, message: 'Error de red: ' + e.message };
+    } finally {
+        groqTestLoading.value = false;
+    }
+}
 
 function saveProfile() {
     profileForm.put('/settings/profile');
@@ -302,17 +324,31 @@ function revoke(id) {
                             :placeholder="radioDefaults.has_user_groq_key ? '•••••••••••• (Clave guardada · escribe para reemplazar)' : 'Opcional: gsk_... (console.groq.com gratis)'"
                             class="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
                         />
-                        <div class="flex items-center justify-between mt-1">
+                        <div class="flex items-center justify-between mt-1.5 gap-2">
                             <span class="text-[11px] text-zinc-500">Permite hablarle libremente desde el botón PTT del volante con 0 € de coste.</span>
-                            <button
-                                v-if="radioDefaults.has_user_groq_key"
-                                type="button"
-                                @click="radioForm.clear_groq_key = true; saveRadio()"
-                                class="text-[11px] text-rose-400 hover:underline cursor-pointer"
-                            >
-                                Borrar clave
-                            </button>
+                            <div class="flex items-center gap-3 shrink-0">
+                                <button
+                                    v-if="radioDefaults.groq_configured"
+                                    type="button"
+                                    :disabled="groqTestLoading"
+                                    @click="testGroqConnection"
+                                    class="text-[11px] text-emerald-400 hover:underline cursor-pointer"
+                                >
+                                    {{ groqTestLoading ? 'Probando...' : '⚡ Probar Groq' }}
+                                </button>
+                                <button
+                                    v-if="radioDefaults.has_user_groq_key"
+                                    type="button"
+                                    @click="radioForm.clear_groq_key = true; saveRadio()"
+                                    class="text-[11px] text-rose-400 hover:underline cursor-pointer"
+                                >
+                                    Borrar clave
+                                </button>
+                            </div>
                         </div>
+                        <p v-if="groqTestResult" :class="groqTestResult.ok ? 'text-emerald-400' : 'text-rose-400'" class="text-[11px] mt-1 font-medium">
+                            {{ groqTestResult.message }}
+                        </p>
                     </div>
                 </div>
 

@@ -124,6 +124,9 @@ type RaceContext struct {
 	TrackTempC            float32       `json:"track_temp_c,omitempty"`
 	AirTempC              float32       `json:"air_temp_c,omitempty"`
 	StintLaps             int           `json:"stint_laps,omitempty"`
+	MinFrontRideMM        float32       `json:"min_front_ride_mm,omitempty"`
+	MinRearRideMM         float32       `json:"min_rear_ride_mm,omitempty"`
+	MaxSpeedKmh           float32       `json:"max_speed_kmh,omitempty"`
 	Setup                 SetupSnapshot `json:"setup,omitempty"`
 }
 
@@ -144,6 +147,10 @@ type RawFrame struct {
 	TyreLRTempC       float32
 	TyreRRTempC       float32
 	TyreIMOC          [12]float32 // LF(L,M,R), RF(L,M,R), LR(L,M,R), RR(L,M,R) in Celsius
+	LFRideHeightM     float32
+	RFRideHeightM     float32
+	LRRideHeightM     float32
+	RRRideHeightM     float32
 
 	// Session clock, flags, weather & pit-service state
 	SessionNum            int32

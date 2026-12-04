@@ -4,8 +4,9 @@ WORKDIR /src/client
 COPY client/go.mod ./
 COPY client/ ./
 RUN mkdir -p /out \
+    && CLIENT_VER=$(cat VERSION | tr -d '[:space:]') \
     && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
-        -trimpath -ldflags="-H=windowsgui" \
+        -trimpath -ldflags="-H=windowsgui -X github.com/pacefriend/client/internal/version.Version=${CLIENT_VER}" \
         -o /out/pacefriend-client.exe ./cmd/pacefriend-client
 
 # Stage 2: Build Vue 3 + Tailwind CSS v4 frontend bundle
@@ -59,6 +60,7 @@ COPY backend/ .
 COPY --from=frontend-builder /build/public/build ./public/build
 RUN mkdir -p ./public/downloads
 COPY --from=client-builder /out/pacefriend-client.exe ./public/downloads/pacefriend-client.exe
+COPY --from=client-builder /src/client/VERSION ./public/downloads/client-version.txt
 
 RUN composer dump-autoload --optimize --no-dev \
     && chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache

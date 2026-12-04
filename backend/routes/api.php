@@ -11,6 +11,7 @@ Route::prefix('v1')->group(function () {
     // Sanctum-authenticated client telemetry endpoints
     Route::middleware('auth:sanctum')->group(function () {
         Route::post('/telemetry/heartbeat', [TelemetryLapController::class, 'heartbeat'])->name('api.v1.telemetry.heartbeat');
+        Route::get('/telemetry/client-exe', [TelemetryLapController::class, 'downloadClientExe'])->name('api.v1.telemetry.client_exe');
         Route::post('/telemetry/briefing', [TelemetryLapController::class, 'briefing'])->name('api.v1.telemetry.briefing');
         Route::post('/telemetry/sector', [TelemetryLapController::class, 'storeSector'])->name('api.v1.telemetry.sector');
         Route::post('/telemetry/lap', [TelemetryLapController::class, 'store'])->name('api.v1.telemetry.lap');

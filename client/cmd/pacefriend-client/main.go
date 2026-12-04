@@ -25,6 +25,8 @@ import (
 	"github.com/pacefriend/client/internal/telemetry"
 	"github.com/pacefriend/client/internal/transport"
 	"github.com/pacefriend/client/internal/tray"
+	"github.com/pacefriend/client/internal/updater"
+	"github.com/pacefriend/client/internal/version"
 )
 
 type heartbeatState struct {
@@ -60,9 +62,14 @@ func main() {
 		defer logFile.Close()
 	}
 
+	if !*simMode {
+		updater.CleanupOldBinary()
+	}
+
 	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	}))
+	logger.Info("pacefriend client boot", slog.String("version", version.Version))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -79,9 +86,9 @@ func main() {
 	defer speaker.Close()
 	evaluator := coaching.NewEvaluator(speaker)
 
-	initialTrayStatus := "Esperando sesión de iRacing..."
+	initialTrayStatus := "v" + version.Version + " · Esperando sesión de iRacing..."
 	if !*simMode && (*apiURL == "" || *apiToken == "") {
-		initialTrayStatus = "Sin pacefriend.json (extrae todo el ZIP)"
+		initialTrayStatus = "v" + version.Version + " · Sin pacefriend.json"
 	}
 
 	uploader := transport.NewUploader(transport.Config{
@@ -206,6 +213,42 @@ func main() {
 
 	var hbState atomic.Value
 	hbState.Store(heartbeatState{state: "waiting_iracing", trackName: ""})
+
+	var updating atomic.Bool
+	var notifiedUpdate atomic.Bool
+	if !*simMode {
+		localSHA := updater.CurrentExeSHA256()
+		uploader.SetClientIdentity(localSHA, func(info transport.ClientUpdateInfo) {
+			st, _ := hbState.Load().(heartbeatState)
+			if st.state != "waiting_iracing" {
+				if notifiedUpdate.CompareAndSwap(false, true) {
+					logger.Info("client update available; deferring until out of session", slog.String("latest", info.Version))
+					if trayMgr != nil {
+						trayMgr.ShowBalloon("PaceFriend v"+info.Version+" disponible", "Se actualizará automáticamente al salir de iRacing.")
+					}
+				}
+				return
+			}
+			if !updating.CompareAndSwap(false, true) {
+				return
+			}
+			logger.Info("auto-updating client binary",
+				slog.String("from", version.Version),
+				slog.String("to", info.Version),
+			)
+			if trayMgr != nil {
+				trayMgr.SetStatus("Actualizando a v" + info.Version + "...")
+			}
+			dlURL := uploader.ResolveURL(info.DownloadURL)
+			if err := updater.DownloadAndApply(ctx, dlURL, uploader.APIToken(), info.SHA256); err != nil {
+				logger.Warn("auto-update failed", slog.Any("err", err))
+				updating.Store(false)
+				return
+			}
+			logger.Info("update installed, restarting client")
+			stop()
+		})
+	}
 
 	// Immediate & periodic heartbeat so the web panel shows "Cliente Conectado" right away
 	if *apiURL != "" && *apiToken != "" {

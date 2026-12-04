@@ -979,6 +979,8 @@ class TelemetryLapController extends Controller
         $validated = $request->validate([
             'state' => ['nullable', 'string', 'max:40'],
             'track_name' => ['nullable', 'string', 'max:180'],
+            'client_version' => ['nullable', 'string', 'max:40'],
+            'client_sha256' => ['nullable', 'string', 'max:64'],
         ]);
 
         /** @var User $user */
@@ -986,6 +988,9 @@ class TelemetryLapController extends Controller
         $prefs = $user->preferences ?? [];
         $prefs['client_state'] = $validated['state'] ?? 'waiting_iracing';
         $prefs['client_track'] = $validated['track_name'] ?? '';
+        if (! empty($validated['client_version'])) {
+            $prefs['client_version'] = $validated['client_version'];
+        }
 
         $user->forceFill([
             'last_client_seen_at' => now(),
@@ -1003,7 +1008,48 @@ class TelemetryLapController extends Controller
             'spotter_clips' => ($spotterEnabled && ! $request->boolean('has_spotter_pack'))
                 ? $this->radioEngineer->buildSpotterPack($user)
                 : [],
+            'client_update' => $this->resolveClientUpdateMetadata(),
         ]);
+    }
+
+    public function downloadClientExe(): \Symfony\Component\HttpFoundation\BinaryFileResponse
+    {
+        $exePath = public_path('downloads/pacefriend-client.exe');
+        abort_unless(is_file($exePath) && filesize($exePath) > 1024, 404, 'Client binary not available.');
+
+        return response()->download($exePath, 'pacefriend-client.exe', [
+            'Content-Type' => 'application/vnd.microsoft.portable-executable',
+        ]);
+    }
+
+    /**
+     * @return array{version: string, sha256: string, download_url: string}|null
+     */
+    private function resolveClientUpdateMetadata(): ?array
+    {
+        $exePath = public_path('downloads/pacefriend-client.exe');
+        if (! is_file($exePath) || filesize($exePath) <= 1024) {
+            return null;
+        }
+
+        $verPath = public_path('downloads/client-version.txt');
+        if (! is_file($verPath)) {
+            $verPath = base_path('../client/VERSION');
+        }
+        $version = is_file($verPath) ? trim((string) file_get_contents($verPath)) : '1.3.0';
+        $mtime = (int) filemtime($exePath);
+
+        $sha256 = \Illuminate\Support\Facades\Cache::remember(
+            "pacefriend:client_exe_sha256:{$mtime}",
+            now()->addDays(7),
+            static fn (): string => (string) hash_file('sha256', $exePath)
+        );
+
+        return [
+            'version' => $version !== '' ? $version : '1.3.0',
+            'sha256' => $sha256,
+            'download_url' => '/api/v1/telemetry/client-exe',
+        ];
     }
 
     public function endSession(Request $request): JsonResponse

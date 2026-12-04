@@ -18,6 +18,7 @@ import (
 	"github.com/pacefriend/client/internal/irsdk"
 	"github.com/pacefriend/client/internal/spotter"
 	"github.com/pacefriend/client/internal/telemetry"
+	"github.com/pacefriend/client/internal/version"
 )
 
 // LapResponse mirrors the JSON response returned by POST /api/v1/telemetry/lap.
@@ -130,8 +131,38 @@ type Uploader struct {
 	spotterMu      sync.Mutex
 	spotter        *spotter.Engine
 	spotterPreload func(context.Context, []coaching.Callout)
-	spotterVoiceID string
-	spotterLoaded  bool
+	spotterVoiceID    string
+	spotterLoaded     bool
+	clientSHA256      string
+	onUpdateAvailable func(ClientUpdateInfo)
+}
+
+// ClientUpdateInfo describes a newer PaceFriend Windows binary available on the server.
+type ClientUpdateInfo struct {
+	Version     string `json:"version"`
+	SHA256      string `json:"sha256"`
+	DownloadURL string `json:"download_url"`
+}
+
+// SetClientIdentity sets the local binary SHA-256 and registers a callback when the server advertises an update.
+func (u *Uploader) SetClientIdentity(sha256Hex string, onUpdate func(ClientUpdateInfo)) {
+	u.spotterMu.Lock()
+	u.clientSHA256 = sha256Hex
+	u.onUpdateAvailable = onUpdate
+	u.spotterMu.Unlock()
+}
+
+// ResolveURL joins a relative API path onto the configured baseURL.
+func (u *Uploader) ResolveURL(path string) string {
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		return path
+	}
+	return u.baseURL + "/" + strings.TrimLeft(path, "/")
+}
+
+// APIToken returns the configured Bearer token.
+func (u *Uploader) APIToken() string {
+	return u.apiToken
 }
 
 // SetSpotter attaches the local low-latency Spotter engine and its RAM preloader.
@@ -294,12 +325,15 @@ func (u *Uploader) SendHeartbeat(ctx context.Context, state string, trackName st
 
 	u.spotterMu.Lock()
 	hasPack := u.spotterLoaded
+	localSHA := u.clientSHA256
 	u.spotterMu.Unlock()
 
 	payload, _ := json.Marshal(map[string]any{
 		"state":            state,
 		"track_name":       trackName,
 		"has_spotter_pack": hasPack,
+		"client_version":   version.Version,
+		"client_sha256":    localSHA,
 	})
 
 	req, err := http.NewRequestWithContext(hbCtx, http.MethodPost, u.baseURL+"/api/v1/telemetry/heartbeat", bytes.NewReader(payload))
@@ -326,11 +360,13 @@ func (u *Uploader) SendHeartbeat(ctx context.Context, state string, trackName st
 		SpotterEnabled bool               `json:"spotter_enabled"`
 		SpotterVoiceID string             `json:"spotter_voice_id"`
 		SpotterClips   []coaching.Callout `json:"spotter_clips"`
+		ClientUpdate   *ClientUpdateInfo  `json:"client_update"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&hbResp); err == nil {
 		u.spotterMu.Lock()
 		sp := u.spotter
 		preload := u.spotterPreload
+		onUpdate := u.onUpdateAvailable
 		voiceChanged := hbResp.SpotterVoiceID != "" && u.spotterVoiceID != "" && u.spotterVoiceID != hbResp.SpotterVoiceID
 		if voiceChanged {
 			u.spotterLoaded = false
@@ -348,6 +384,9 @@ func (u *Uploader) SendHeartbeat(ctx context.Context, state string, trackName st
 			u.spotterMu.Lock()
 			u.spotterLoaded = true
 			u.spotterMu.Unlock()
+		}
+		if hbResp.ClientUpdate != nil && hbResp.ClientUpdate.SHA256 != "" && !strings.EqualFold(hbResp.ClientUpdate.SHA256, localSHA) && onUpdate != nil {
+			onUpdate(*hbResp.ClientUpdate)
 		}
 	}
 	return nil

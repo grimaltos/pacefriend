@@ -81,13 +81,14 @@ type PitStopRequest struct {
 }
 
 type genericRadioResponse struct {
-	Status         string             `json:"status"`
-	Transcript     string             `json:"transcript,omitempty"`
-	ReplyText      string             `json:"reply_text,omitempty"`
-	RadioCallouts  []coaching.Callout `json:"radio_callouts,omitempty"`
-	PitCommands    []irsdk.PitCommand `json:"pit_commands,omitempty"`
-	SpotterEnabled *bool              `json:"spotter_enabled,omitempty"`
-	SpotterClips   []coaching.Callout `json:"spotter_clips,omitempty"`
+	Status            string             `json:"status"`
+	Transcript        string             `json:"transcript,omitempty"`
+	ReplyText         string             `json:"reply_text,omitempty"`
+	RadioCallouts     []coaching.Callout `json:"radio_callouts,omitempty"`
+	PitCommands       []irsdk.PitCommand `json:"pit_commands,omitempty"`
+	SpotterEnabled    *bool              `json:"spotter_enabled,omitempty"`
+	SpotterClips      []coaching.Callout `json:"spotter_clips,omitempty"`
+	ClearCoachingPlan bool               `json:"clear_coaching_plan,omitempty"`
 }
 
 // Config configures the background HTTP uploader.
@@ -470,6 +471,9 @@ func (u *Uploader) processAsyncEvent(ctx context.Context, ev asyncEvent) {
 		}
 	}
 
+	if parsed.ClearCoachingPlan && u.evaluator != nil {
+		u.evaluator.SetPlan(nil)
+	}
 	u.executePitCommands(parsed.PitCommands)
 	u.dispatchRadioCallouts(ctx, parsed.RadioCallouts)
 }
@@ -574,6 +578,9 @@ func (u *Uploader) processJob(ctx context.Context, job uploadJob) {
 		return
 	}
 
+	if parsed.ClearCoachingPlan && u.evaluator != nil {
+		u.evaluator.SetPlan(nil)
+	}
 	u.executePitCommands(parsed.PitCommands)
 	u.dispatchRadioCallouts(ctx, parsed.RadioCallouts)
 

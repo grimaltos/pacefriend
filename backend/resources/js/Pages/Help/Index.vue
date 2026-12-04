@@ -21,6 +21,16 @@ const voiceCommands = [
         phrases: ['«Modo setup» / «Desactiva modo setup»', '«El coche se va de morro, ¿qué toco?»', '«¿Qué reparto de frenada llevo?»', '«¿Cómo van mis gomas?»'],
         effect: 'Activa el ingeniero de garaje en Práctica (I/M/O, ARB, Brake Bias, bottoming, ala) o consulta degradación.',
     },
+    {
+        category: 'Control del Ingeniero & Spotter',
+        phrases: [
+            '«Activa el spotter» / «Desactiva el spotter»',
+            '«Silencia al ingeniero» / «Activa al ingeniero»',
+            '«No me des consejos de conducción» / «Activa consejos»',
+            '«Curvas por número» / «por nombre» / «Solo mejoras»',
+        ],
+        effect: 'Activa o silencia al instante el Spotter, el Ingeniero o los avisos de curvas y ajusta tu radio en directo.',
+    },
 ];
 </script>
 
@@ -77,13 +87,13 @@ const voiceCommands = [
             </div>
 
             <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-3">
-                <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">Modo Carrera &amp; Convivencia CrewChief</div>
-                <h3 class="text-lg font-bold text-white">Ingeniero de Muro táctico</h3>
+                <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">Modo Carrera &amp; Spotter Nativo</div>
+                <h3 class="text-lg font-bold text-white">Ingeniero de Muro + Spotter local</h3>
                 <ul class="text-xs text-zinc-300 space-y-2 leading-relaxed list-disc pl-4">
                     <li><strong>Briefing de parrilla</strong>: SOF real de tu categoría, tu ranking por iRating frente a tu salida, análisis de rivales vecinos, viento, gasolina e incidentes.</li>
                     <li><strong>Foco 100 % en carrera</strong>: las curvas se silencian mientras tengas tráfico; solo da 1 toque puntual si llevas &ge; 3 vueltas en aire limpio (&gt; 5 s).</li>
-                    <li><strong>Rivales 2.0 y cálculo a meta</strong>: licencia/SR, salidas de pista en directo, si el de delante paró sin cambiar ruedas, su sector más lento y si llegas a cazarlo antes de la bandera a cuadros.</li>
-                    <li><strong>Tempest y Black Box</strong>: crossover seco &harr; lluvia real (sin falsos positivos al secarse el carril) y preparación automática de combustible y gomas.</li>
+                    <li><strong>Spotter opcional (&lt; 40 ms)</strong>: paralelo en directo (<em>izq / der / 3 en línea / libre</em>), banderas (verde, amarilla, azul, blanca, negra, cuadros) y aviso de limitador de boxes con voz propia configurable.</li>
+                    <li><strong>Rivales 2.0 y radar inteligente</strong>: filtra los simples <code>1x</code> rápidos para avisar solo ante peligros reales (&lt; 58 km/h o parados), licencia/SR, si paró sin cambiar gomas y si llegas a cazarlo antes de meta.</li>
                 </ul>
             </div>
 

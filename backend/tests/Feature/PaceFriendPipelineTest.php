@@ -1982,5 +1982,34 @@ class PaceFriendPipelineTest extends TestCase
         ], $headers)->assertOk();
         $onVoice->assertJsonPath('spotter_enabled', true);
         $this->assertCount(14, $onVoice->json('spotter_clips'));
+
+        // Live Voice Controls: disable corner coaching, mute engineer, rename corners, auto pit
+        $noCorners = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'No me des consejos de conducción',
+        ], $headers)->assertOk();
+        $noCorners->assertJsonPath('clear_coaching_plan', true);
+        $this->assertFalse($user->fresh()->radioSettings()['corner_coaching_enabled']);
+
+        $muteEng = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Silencia al ingeniero',
+        ], $headers)->assertOk();
+        $muteEng->assertJsonPath('clear_coaching_plan', true);
+        $this->assertTrue($user->fresh()->radioSettings()['engineer_muted']);
+
+        // While muted, hazard/briefing callouts are suppressed cleanly
+        $this->postJson('/api/v1/telemetry/hazard', [
+            'track_slug' => 'spa-up',
+            'ahead_meters' => 200,
+        ], $headers)->assertOk()->assertJsonCount(0, 'radio_callouts');
+
+        $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Activa al ingeniero',
+        ], $headers)->assertOk();
+        $this->assertFalse($user->fresh()->radioSettings()['engineer_muted']);
+
+        $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Dime las curvas por número',
+        ], $headers)->assertOk();
+        $this->assertSame('number', $user->fresh()->radioSettings()['corner_naming_mode']);
     }
 }

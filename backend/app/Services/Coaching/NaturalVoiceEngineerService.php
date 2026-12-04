@@ -129,6 +129,96 @@ class NaturalVoiceEngineerService
             return $out;
         }
 
+        // 1B-bis. Live Engineer Mute / Corner Coaching / Preferences by Voice
+        if (preg_match('/(silencia|calla|callate|desactiva|apaga).*(ingeniero|radio)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['engineer_muted'] = true;
+            $user->forceFill(['preferences' => $prefs])->save();
+            $out = $this->formatOutput($transcript, "Ingeniero en silencio {$callsign}. El spotter sigue operativo si lo tienes activo.", [], $radio);
+            $out['clear_coaching_plan'] = true;
+
+            return $out;
+        }
+        if (preg_match('/(activa|enciende|vuelve|conecta).*(ingeniero|radio)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['engineer_muted'] = false;
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, "Ingeniero de vuelta en radio {$callsign}.", [], $radio);
+        }
+        if (preg_match('/(no.*consejos|sin consejos|quita.*consejos|quita.*curvas|solo estrategia)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['corner_coaching_enabled'] = false;
+            $user->forceFill(['preferences' => $prefs])->save();
+            $out = $this->formatOutput($transcript, "Recibido {$callsign}, desactivo consejos de curvas; me centro solo en estrategia, gasolina y rivales.", [], $radio);
+            $out['clear_coaching_plan'] = true;
+
+            return $out;
+        }
+        if (preg_match('/(activa|vuelve|dame).*(consejos|curvas)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['corner_coaching_enabled'] = true;
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, "Consejos de conducción activados {$callsign}.", [], $radio);
+        }
+        if (preg_match('/(curvas por numero|solo por numero)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['corner_naming_mode'] = 'number';
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, 'Te cantaré las curvas solo por número.', [], $radio);
+        }
+        if (preg_match('/(nombre y numero|numero y nombre)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['corner_naming_mode'] = 'both';
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, 'Te cantaré las curvas con número y nombre.', [], $radio);
+        }
+        if (preg_match('/(curvas por nombre|solo por nombre)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['corner_naming_mode'] = 'name';
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, 'Te cantaré las curvas por su nombre.', [], $radio);
+        }
+        if (preg_match('/(solo.*mejoras|solo.*records)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['finish_callout_mode'] = 'improvements';
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, 'En meta solo te cantaré mejoras y récords.', [], $radio);
+        }
+        if (preg_match('/(no.*cantes.*tiempos|quita.*tiempos|sin tiempos en meta)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['finish_callout_mode'] = 'off';
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, 'Silencio los tiempos por vuelta en meta.', [], $radio);
+        }
+        if (preg_match('/(todos.*tiempos|canta.*tiempos)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['finish_callout_mode'] = 'full';
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, 'Te cantaré todos los tiempos por vuelta en meta.', [], $radio);
+        }
+        if (preg_match('/(box en automatico|box automatico|toca.*box.*automatico)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['pit_automation_mode'] = 'auto';
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, "Box en modo automático {$callsign}, prepararé los cambios directamente.", [], $radio);
+        }
+        if (preg_match('/(preguntame.*box|confirma.*box|pide confirmacion)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['pit_automation_mode'] = 'confirm';
+            $user->forceFill(['preferences' => $prefs])->save();
+
+            return $this->formatOutput($transcript, "Perfecto {$callsign}, te pediré confirmación antes de tocar el box.", [], $radio);
+        }
+
         // 1C. On-demand Practice Setup Mode toggle & garage click consultation
         $sessionType = (string) ($raceCtx['session_type'] ?? 'practice');
         if (preg_match('/(desactiva|quita|salir|sal|apaga).*(modo setup|setup)/', $lowTranscript)) {

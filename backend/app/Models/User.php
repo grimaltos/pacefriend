@@ -141,6 +141,8 @@ class User extends Authenticatable
             'crewchief_coexistence' => (bool) ($prefs['crewchief_coexistence'] ?? true),
             'spotter_enabled' => (bool) ($prefs['spotter_enabled'] ?? false),
             'spotter_voice_id' => $spotterVoice,
+            'engineer_muted' => (bool) ($prefs['engineer_muted'] ?? false),
+            'corner_coaching_enabled' => (bool) ($prefs['corner_coaching_enabled'] ?? true),
             'groq_configured' => $this->resolveGroqApiKey() !== null,
             'has_user_groq_key' => ! empty($prefs['groq_api_key_enc']),
         ];

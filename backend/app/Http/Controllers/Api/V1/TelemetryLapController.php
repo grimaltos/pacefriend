@@ -167,7 +167,7 @@ class TelemetryLapController extends Controller
             'status' => 'ok',
             'driving_session_id' => $session->id,
             'matched_reference_lap_id' => $referenceLap?->id,
-            'radio_callouts' => $callouts,
+            'radio_callouts' => ! empty($user->radioSettings()['engineer_muted']) ? [] : $callouts,
             'pit_commands' => $pitCommands,
         ]);
     }
@@ -359,7 +359,8 @@ class TelemetryLapController extends Controller
         $cleanAirStreak = (int) (($previousPlan['_radio_flags']['_race_clean_air_streak'] ?? 0));
 
         // Option 1.B: In Race mode, do NOT rebuild corner coaching mid-lap unless running in >= 3 laps of very clean air (>5s)!
-        if ($sectorSessionType === 'race' && $cleanAirStreak < 3) {
+        $userRadio = $user->radioSettings();
+        if (! empty($userRadio['engineer_muted']) || empty($userRadio['corner_coaching_enabled']) || ($sectorSessionType === 'race' && $cleanAirStreak < 3)) {
             $diagnosticResult = ['clean_laps_count' => $session->clean_laps_count, 'plan' => null];
         } else {
             // Rebuild coaching plan mid-lap from all clean corner passes (External Target OR Session Self-Reference)!
@@ -413,7 +414,7 @@ class TelemetryLapController extends Controller
             'optimal_lap_time_ms' => $optimalLapMs,
             'clean_laps_window' => $diagnosticResult['clean_laps_count'],
             'coaching_plan' => $diagnosticResult['plan'],
-            'radio_callouts' => $callouts,
+            'radio_callouts' => ! empty($userRadio['engineer_muted']) ? [] : $callouts,
             'audio_settings' => $this->clientAudioSettings($user),
         ], 201);
     }
@@ -675,7 +676,11 @@ class TelemetryLapController extends Controller
                 : 0;
         }
 
-        if ($sessionType === 'race' && (int) ($radioFlags['_race_clean_air_streak'] ?? 0) < 3) {
+        $userRadio = $user->radioSettings();
+        $engineerMuted = ! empty($userRadio['engineer_muted']);
+        $cornersDisabled = empty($userRadio['corner_coaching_enabled']);
+
+        if ($engineerMuted || $cornersDisabled || ($sessionType === 'race' && (int) ($radioFlags['_race_clean_air_streak'] ?? 0) < 3)) {
             $diagnosticResult = [
                 'clean_laps_count' => $newCleanCount,
                 'plan' => null,
@@ -793,7 +798,7 @@ class TelemetryLapController extends Controller
             'clean_laps_window' => $diagnosticResult['clean_laps_count'],
             'coaching_plan' => $diagnosticResult['plan'],
             'clear_coaching_plan' => $inAssimilation,
-            'radio_callouts' => $radioCallouts,
+            'radio_callouts' => $engineerMuted ? [] : $radioCallouts,
             'pit_commands' => $pitCommands,
         ], 201);
     }
@@ -812,6 +817,9 @@ class TelemetryLapController extends Controller
 
         /** @var User $user */
         $user = $request->user();
+        if (! empty($user->radioSettings()['engineer_muted'])) {
+            return response()->json(['status' => 'ok', 'radio_callouts' => []]);
+        }
         $callouts = $this->raceStrategy->buildAheadHazardCallout($user, (int) $validated['ahead_meters']);
 
         return response()->json([
@@ -877,6 +885,7 @@ class TelemetryLapController extends Controller
             'pit_commands' => $result['pit_commands'],
             'spotter_enabled' => $result['spotter_enabled'] ?? null,
             'spotter_clips' => $result['spotter_clips'] ?? [],
+            'clear_coaching_plan' => ! empty($result['clear_coaching_plan']),
         ]);
     }
 

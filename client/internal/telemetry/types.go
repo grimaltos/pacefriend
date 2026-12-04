@@ -78,6 +78,9 @@ type RaceContext struct {
 	ClassPosition         int32         `json:"class_position,omitempty"`
 	OverallPosition       int32         `json:"overall_position,omitempty"`
 	CarsInClass           int           `json:"cars_in_class,omitempty"`
+	ClassSOF              int           `json:"class_sof,omitempty"`
+	ExpectedClassPos      int           `json:"expected_class_pos,omitempty"`
+	PoleRival             RivalIntel    `json:"pole_rival,omitempty"`
 	IsMulticlass          bool          `json:"is_multiclass,omitempty"`
 	GapAheadSec           float32       `json:"gap_ahead_s,omitempty"`
 	AheadLastLapMs        int32         `json:"ahead_last_lap_ms,omitempty"`

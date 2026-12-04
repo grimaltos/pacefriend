@@ -98,13 +98,26 @@ class TelemetryLapController extends Controller
             $referenceLap?->id
         );
 
-        // Immediately pull a comparable personal/team/club lap from Garage 61 OAuth2 right on the out-lap!
-        if ($referenceLap === null && $user->autopilot_enabled && filled($user->garage61_token)) {
-            $session->avg_track_temp_c = $trackTempC;
-            $session->is_wet = $isWet;
-            $synced = $this->g61Importer->syncAutopilotForSession($session, 0);
-            if ($synced !== null) {
-                $referenceLap = $synced;
+        // Option 1: On circuit entry, first check the driver's own historical Garage 61 laps (`drivers=me`)
+        // before falling back to team/community Autopilot or building from zero!
+        if ($referenceLap === null && filled($user->garage61_token)) {
+            $personalG61 = $this->g61Importer->importPersonalBestForTrack(
+                $user,
+                $track,
+                $validated['car_name'],
+                $trackTempC,
+                $isWet
+            );
+            if ($personalG61 !== null) {
+                $referenceLap = $personalG61;
+                $session->update(['active_reference_lap_id' => $personalG61->id]);
+            } elseif ($user->autopilot_enabled) {
+                $session->avg_track_temp_c = $trackTempC;
+                $session->is_wet = $isWet;
+                $synced = $this->g61Importer->syncAutopilotForSession($session, 0);
+                if ($synced !== null) {
+                    $referenceLap = $synced;
+                }
             }
         }
 
@@ -339,17 +352,25 @@ class TelemetryLapController extends Controller
 
         $previousPlan = is_array($session->active_coaching_plan) ? $session->active_coaching_plan : [];
         $coachMemory = is_array($previousPlan['_coach_memory'] ?? null) ? $previousPlan['_coach_memory'] : [];
+        $sectorRaceCtx = is_array($validated['race_context'] ?? null) ? $validated['race_context'] : [];
+        $sectorSessionType = (string) ($sectorRaceCtx['session_type'] ?? 'practice');
+        $cleanAirStreak = (int) (($previousPlan['_radio_flags']['_race_clean_air_streak'] ?? 0));
 
-        // Rebuild coaching plan mid-lap from all clean corner passes (External Target OR Session Self-Reference)!
-        $diagnosticResult = $this->diagnostic->buildCoachingPlan(
-            $user,
-            $track,
-            $validated['car_name'],
-            $referenceLap,
-            $session->id,
-            $coachMemory,
-            0
-        );
+        // Option 1.B: In Race mode, do NOT rebuild corner coaching mid-lap unless running in >= 3 laps of very clean air (>5s)!
+        if ($sectorSessionType === 'race' && $cleanAirStreak < 3) {
+            $diagnosticResult = ['clean_laps_count' => $session->clean_laps_count, 'plan' => null];
+        } else {
+            // Rebuild coaching plan mid-lap from all clean corner passes (External Target OR Session Self-Reference)!
+            $diagnosticResult = $this->diagnostic->buildCoachingPlan(
+                $user,
+                $track,
+                $validated['car_name'],
+                $referenceLap,
+                $session->id,
+                $coachMemory,
+                0
+            );
+        }
 
         $storedPlan = $diagnosticResult['plan'] ?? $previousPlan;
         if (isset($previousPlan['_radio_flags']) && is_array($storedPlan)) {
@@ -632,15 +653,34 @@ class TelemetryLapController extends Controller
         $avgAirTemp = round((($session->avg_air_temp_c * $session->laps_count) + $airTempC) / $newLapsCount, 2);
 
         $coachMemory = is_array($previousPlan['_coach_memory'] ?? null) ? $previousPlan['_coach_memory'] : [];
-        $diagnosticResult = $this->diagnostic->buildCoachingPlan(
-            $user,
-            $track,
-            $validated['car_name'],
-            $referenceLap,
-            $session->id,
-            $coachMemory,
-            (int) $validated['lap_number']
-        );
+
+        // Option 1.B: In Race mode, only offer 1 punctual corner cue after >= 3 consecutive laps in very clean air (>5s)
+        if ($sessionType === 'race') {
+            $gapA = (float) ($raceCtx['gap_ahead_s'] ?? 0.0);
+            $gapB = (float) ($raceCtx['gap_behind_s'] ?? 0.0);
+            $veryCleanAir = ! $inTraffic && ($gapA <= 0.0 || $gapA >= 5.0) && ($gapB <= 0.0 || $gapB >= 5.0);
+            $radioFlags['_race_clean_air_streak'] = $veryCleanAir
+                ? ((int) ($radioFlags['_race_clean_air_streak'] ?? 0)) + 1
+                : 0;
+        }
+
+        if ($sessionType === 'race' && (int) ($radioFlags['_race_clean_air_streak'] ?? 0) < 3) {
+            $diagnosticResult = [
+                'clean_laps_count' => $newCleanCount,
+                'plan' => null,
+                'in_assimilation' => true,
+            ];
+        } else {
+            $diagnosticResult = $this->diagnostic->buildCoachingPlan(
+                $user,
+                $track,
+                $validated['car_name'],
+                $referenceLap,
+                $session->id,
+                $coachMemory,
+                (int) $validated['lap_number']
+            );
+        }
 
         $avgFuelUsed = Lap::query()
             ->where('driving_session_id', $session->id)

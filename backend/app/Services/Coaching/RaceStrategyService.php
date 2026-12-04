@@ -60,16 +60,63 @@ class RaceStrategyService
             ];
         }
 
-        // Race Mode Grid / Formation Briefing
+        // Race Mode Grid / Formation Briefing (SOF, Expected Pos vs Qualy, Direct Rivals, Conditions & Fuel)
         $pos = (int) ($raceCtx['class_position'] ?? $raceCtx['overall_position'] ?? 0);
+        $carsInClass = (int) ($raceCtx['cars_in_class'] ?? 0);
+        $classSof = (int) ($raceCtx['class_sof'] ?? 0);
+        $expectedPos = (int) ($raceCtx['expected_class_pos'] ?? 0);
+        $isMulticlass = ! empty($raceCtx['is_multiclass']);
+        $windKmh = (float) ($raceCtx['wind_speed_kmh'] ?? 0.0);
+
         $parts = [
             "Modo carrera activado, {$callsign}.",
         ];
+
+        $gridLine = '';
         if ($pos > 0) {
-            $parts[] = "Sales P{$pos} con pista {$surface} a {$tTrack} grados.";
-        } else {
-            $parts[] = "Pista {$surface} a {$tTrack} grados.";
+            $gridLine = $carsInClass > 1 ? "Sales P{$pos} de {$carsInClass}" : "Sales P{$pos}";
+            if ($classSof > 0) {
+                $gridLine .= ' con SOF de '.number_format($classSof, 0, ',', '');
+            }
+            if ($expectedPos > 0 && $carsInClass >= 4) {
+                if ($pos - $expectedPos >= 2) {
+                    $gridLine .= "; por iRating eres {$expectedPos}º, hay ritmo para remontar";
+                } elseif ($expectedPos - $pos >= 2) {
+                    $gridLine .= "; por encima de tu ranking {$expectedPos}º, defiende limpio";
+                }
+            }
+            $parts[] = $gridLine.'.';
+        } elseif ($classSof > 0) {
+            $parts[] = 'SOF de categoría '.number_format($classSof, 0, ',', '').'.';
         }
+
+        // Brief analysis of direct grid neighbours (P-1 ahead and P+1 behind)
+        $aheadRival = is_array($raceCtx['ahead_rival'] ?? null) ? $raceCtx['ahead_rival'] : [];
+        $behindRival = is_array($raceCtx['behind_rival'] ?? null) ? $raceCtx['behind_rival'] : [];
+        $rivalNotes = [];
+        if ($pos > 1 && ! empty($aheadRival['driver_name'])) {
+            $aLbl = $this->shortRivalLabel($aheadRival, $pos - 1);
+            $aSr = ! empty($aheadRival['lic_string']) ? ' licencia '.$aheadRival['lic_string'] : '';
+            $aIr = ! empty($aheadRival['irating']) ? ' y '.(int) $aheadRival['irating'] : '';
+            $rivalNotes[] = "Delante {$aLbl}{$aIr}{$aSr}";
+        }
+        if (! empty($behindRival['driver_name'])) {
+            $bLbl = $this->shortRivalLabel($behindRival, $pos + 1);
+            $bIr = ! empty($behindRival['irating']) ? ' con '.(int) $behindRival['irating'] : '';
+            $rivalNotes[] = "detrás {$bLbl}{$bIr}";
+        }
+        if ($rivalNotes !== []) {
+            $parts[] = ucfirst(implode('; ', $rivalNotes)).'.';
+        }
+
+        $condLine = "Pista {$surface} a {$tTrack} grados";
+        if ($windKmh >= 18.0) {
+            $condLine .= ', viento de '.(int) round($windKmh).' por hora';
+        }
+        if ($isMulticlass) {
+            $condLine .= ' en parrilla multiclase';
+        }
+        $parts[] = $condLine.'.';
 
         $carName = $referenceLap?->car_name ?? (string) ($raceCtx['car_name'] ?? '');
         $personalFuel = $carName !== ''
@@ -167,13 +214,37 @@ class RaceStrategyService
             $messages[] = "Ojo {$callsign}, estás rozando el freno en recta.";
         }
 
-        // 1. Personal Best reinforcement (avoiding noisy every-lap time readout when CrewChief is active)
+        // 1. Personal Best reinforcement (CrewChief acts as spotter only; PaceFriend owns lap/gap/strategy voice)
         if ($lap->is_clean && $previousBestMs !== null && $lap->lap_time_ms < $previousBestMs && empty($raceCtx['in_traffic'])) {
-            if (! $coexistCrewChief || ($previousBestMs - $lap->lap_time_ms) >= 200) {
+            if (! $coexistCrewChief || ($previousBestMs - $lap->lap_time_ms) >= 180) {
                 $messages[] = "Vuelta rápida personal {$callsign}, {$this->spokenLapTime($lap->lap_time_ms)}.";
             }
         } elseif (! $coexistCrewChief && $radio['finish_callout_mode'] === 'full' && $lap->is_clean) {
             $messages[] = "Tiempo {$this->spokenLapTime($lap->lap_time_ms)}.";
+        }
+
+        // 1B. Hitos de Carrera (Mitad de manga, últimas 5 vueltas / 10 min, últimas 2 vueltas, última vuelta)
+        $estLapMsForMilestones = $session->best_lap_time_ms ?? $lap->lap_time_ms ?: $this->estimateLapTimeMs($track);
+        $lapsRemainMilestone = $this->estimateRemainingLaps($raceCtx, $estLapMsForMilestones);
+        $timeRemainSec = (float) ($raceCtx['time_remain_sec'] ?? 0.0);
+        if ($lapsRemainMilestone !== null && $lapsRemainMilestone > 0) {
+            $totalEstLaps = $lap->lap_number + $lapsRemainMilestone;
+            if ($lapsRemainMilestone === 1 && empty($radioFlags['_final_lap_announced'])) {
+                $radioFlags['_final_lap_announced'] = true;
+                $messages[] = "¡Última vuelta {$callsign}! Todo o nada hasta la bandera a cuadros.";
+            } elseif ($lapsRemainMilestone === 2 && empty($radioFlags['_2_laps_announced'])) {
+                $radioFlags['_2_laps_announced'] = true;
+                $messages[] = "Quedan dos vueltas {$callsign}.";
+            } elseif ($lapsRemainMilestone <= 5 && $lapsRemainMilestone >= 4 && $totalEstLaps >= 10 && empty($radioFlags['_5_laps_announced'])) {
+                $radioFlags['_5_laps_announced'] = true;
+                $messages[] = "Entramos en las últimas {$lapsRemainMilestone} vueltas de carrera.";
+            } elseif ($totalEstLaps >= 8 && $lap->lap_number >= (int) floor($totalEstLaps / 2) && $lapsRemainMilestone >= 4 && empty($radioFlags['_halfway_announced'])) {
+                $radioFlags['_halfway_announced'] = true;
+                $messages[] = "Mitad de carrera superada {$callsign}, vas P".((int) ($raceCtx['class_position'] ?? 0) ?: 1).'.';
+            }
+        } elseif ($timeRemainSec >= 480 && $timeRemainSec <= 620 && empty($radioFlags['_10_min_announced'])) {
+            $radioFlags['_10_min_announced'] = true;
+            $messages[] = "Quedan diez minutos de carrera {$callsign}.";
         }
 
         $personalFuel = $this->driverProfile->resolvePersonalFuelPerLap($user, $track, $lap->car_name);
@@ -329,6 +400,16 @@ class RaceStrategyService
             $messages[] = "Aviso importante: {$aheadName} delante lleva sanción o bandera de reparación pendiente; no arriesgues el coche con él.";
         }
 
+        // 4A-bis. Live Rival Off-Track Mistake Alert while chasing inside 4.5s
+        if ($pos > 1 && $aheadCarIdx >= 0) {
+            $currAheadOffs = (int) ($aheadRival['off_tracks'] ?? 0);
+            $prevAheadOffs = (int) ($radioFlags["_ahead_offs_{$aheadCarIdx}"] ?? $currAheadOffs);
+            if ($currAheadOffs > $prevAheadOffs && $gapAhead > 0.1 && $gapAhead <= 4.5 && ! $aheadOnPit) {
+                $messages[] = "¡Ojo! {$aheadName} delante acaba de salirse de pista, está bajo presión.";
+            }
+            $radioFlags["_ahead_offs_{$aheadCarIdx}"] = $currAheadOffs;
+        }
+
         // 4B. Rival Pit-Stop Tyre Espionage (Did rival skip tyres?)
         $aheadPitStopS = (float) ($aheadRival['last_pit_stop_s'] ?? 0.0);
         $aheadStintLaps = (int) ($aheadRival['stint_laps'] ?? 99);
@@ -452,6 +533,37 @@ class RaceStrategyService
             if ($margin >= 1 && $margin <= 3 && empty($radioFlags[$warnKey])) {
                 $radioFlags[$warnKey] = true;
                 $messages[] = "Cuidado {$callsign}, llevas {$incCount} incidentes de {$incLimit}; solo {$margin} de margen, protege límites.";
+            }
+        }
+
+        // 4F. Pulso Táctico de Carrera (cada 2 vueltas si no hubo otro aviso de carrera, para que el ingeniero siempre informe de la manga)
+        $lastPulseLap = (int) ($radioFlags['_last_race_pulse_lap'] ?? 0);
+        if ($messages === [] && $pos > 0 && ($lap->lap_number - $lastPulseLap) >= 2) {
+            $radioFlags['_last_race_pulse_lap'] = $lap->lap_number;
+            $pulseParts = ["P{$pos}"];
+            if ($pos > 1 && $gapAhead > 0.1 && $gapAhead <= 25.0) {
+                $ga = number_format($gapAhead, 1, ',', '');
+                $aheadLastMs = (int) ($raceCtx['ahead_last_lap_ms'] ?? 0);
+                if ($aheadLastMs > 0 && $lap->lap_time_ms > 0) {
+                    $delta = ($aheadLastMs - $lap->lap_time_ms) / 1000.0;
+                    if ($delta >= 0.15) {
+                        $pulseParts[] = "delante a {$ga}, le recortas";
+                    } elseif ($delta <= -0.15) {
+                        $pulseParts[] = "delante a {$ga}, se escapa un poco";
+                    } else {
+                        $pulseParts[] = "delante a {$ga} en mismo ritmo";
+                    }
+                } else {
+                    $pulseParts[] = "delante a {$ga}";
+                }
+            }
+            $gapBehindPulse = (float) ($raceCtx['gap_behind_s'] ?? 0.0);
+            if ($gapBehindPulse > 0.1 && $gapBehindPulse <= 20.0) {
+                $gb = number_format($gapBehindPulse, 1, ',', '');
+                $pulseParts[] = "detrás a {$gb}";
+            }
+            if (count($pulseParts) > 1) {
+                $messages[] = implode(', ', $pulseParts).'.';
             }
         }
 

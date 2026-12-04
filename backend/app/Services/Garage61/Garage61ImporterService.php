@@ -293,6 +293,70 @@ class Garage61ImporterService
     }
 
     /**
+     * Option 1: On circuit entry, if the driver has no local PaceFriend reference yet,
+     * automatically pull their own fastest comparable historical lap from Garage 61 (`drivers=me`).
+     */
+    public function importPersonalBestForTrack(
+        User $user,
+        Track $track,
+        string $carName,
+        float $trackTempC,
+        bool $isWet
+    ): ?ReferenceLap {
+        if (blank($user->garage61_token)) {
+            return null;
+        }
+
+        try {
+            $token = $this->oauth->resolveValidAccessToken($user);
+            $ids = $this->client->resolveTrackAndCarIds($token, $track, $carName);
+            if ($ids['track_id'] === null) {
+                return null;
+            }
+
+            $tempBand = (float) config('pacefriend.garage61.autopilot_temp_band_c', 4.0);
+            $query = [
+                'drivers' => 'me',
+                'tracks' => (string) $ids['track_id'],
+                'minConditionsTrackTemp' => round($trackTempC - $tempBand, 1),
+                'maxConditionsTrackTemp' => round($trackTempC + $tempBand, 1),
+            ];
+            if ($ids['car_id'] !== null) {
+                $query['cars'] = (string) $ids['car_id'];
+            }
+
+            $candidates = $this->client->searchLaps($token, $query);
+            $matching = [];
+            foreach ($candidates as $c) {
+                $meta = $this->normalizeLapMeta($c, $track->name, $carName);
+                if ($meta['lap_time_ms'] > 5000 && $meta['is_wet'] === $isWet) {
+                    $matching[] = array_merge($c, ['_meta' => $meta]);
+                }
+            }
+            if ($matching === []) {
+                return null;
+            }
+
+            usort($matching, static fn (array $a, array $b) => $a['_meta']['lap_time_ms'] <=> $b['_meta']['lap_time_ms']);
+
+            return $this->importSingleLap(
+                $user,
+                (string) $matching[0]['id'],
+                'personal_g61',
+                $track,
+                $carName
+            );
+        } catch (\Throwable $e) {
+            Log::warning('Garage 61 personal history lookup warning', [
+                'track_id' => $track->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
      * Query Garage 61 respecting the user's configured driver scope:
      * - team_only: strictly user + joined G61 teams
      * - team_then_public: try team + user first; fall back to public community if empty

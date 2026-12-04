@@ -1574,4 +1574,194 @@ class PaceFriendPipelineTest extends TestCase
 
         return $samples;
     }
+
+    public function test_race_grid_sof_briefing_personal_g61_entry_clean_air_1b_milestones_and_tactical_pulse(): void
+    {
+        $csvRows = ['LapDistPct,Speed,Throttle,Brake,Gear,LapCurrentLapTime'];
+        for ($i = 0; $i < 80; $i++) {
+            $tSec = round(($i / 80) * 136.5, 3);
+            $csvRows[] = "{$i},".(($i >= 25 && $i <= 30) ? '28.0,0.1,0.9,2,' : '72.0,1.0,0.0,6,').$tSec;
+        }
+        Http::fake([
+            'https://garage61.net/api/v1/tracks' => Http::response([
+                'items' => [['id' => 111, 'name' => 'Circuit de Spa-Francorchamps', 'variant' => 'Up', 'platform' => 'iracing']],
+            ], 200),
+            'https://garage61.net/api/v1/cars' => Http::response([
+                'items' => [['id' => 222, 'name' => 'Porsche 911 GT3 R (992)', 'platform' => 'iracing']],
+            ], 200),
+            'https://garage61.net/api/v1/laps*' => function ($req) use ($csvRows) {
+                if (str_ends_with($req->url(), '/csv')) {
+                    return Http::response(implode("\n", $csvRows), 200);
+                }
+                if (str_contains($req->url(), '/laps/g61_pers_spa_1')) {
+                    return Http::response([
+                        'id' => 'g61_pers_spa_1',
+                        'lapTime' => 136.5,
+                        'trackTemp' => 25.0,
+                        'airTemp' => 20.0,
+                        'fuelUsed' => 3.1,
+                        'track' => ['name' => 'Circuit de Spa-Francorchamps', 'length' => 7.004],
+                        'car' => ['name' => 'Porsche 911 GT3 R (992)'],
+                        'driver' => ['firstName' => 'Vicent', 'lastName' => 'Grimaltos'],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'items' => [[
+                        'id' => 'g61_pers_spa_1',
+                        'lapTime' => 136.5,
+                        'trackTemp' => 25.0,
+                        'airTemp' => 20.0,
+                        'clean' => true,
+                        'canViewTelemetry' => true,
+                    ]],
+                ], 200);
+            },
+        ]);
+
+        $user = User::factory()->create([
+            'name' => 'Vicent Grimaltos',
+            'driver_callsign' => 'Vicent',
+            'garage61_token' => 'g61-personal-token',
+            'garage61_auth_type' => 'oauth',
+            'autopilot_enabled' => false, // Even with Autopilot OFF, Option 1 pulls own personal G61 best!
+            'preferences' => [
+                'min_clean_laps' => 2,
+                'crewchief_coexistence' => true,
+            ],
+        ]);
+        $token = $user->createToken('race-pulse-test')->plainTextToken;
+        $headers = ['Authorization' => "Bearer {$token}"];
+
+        // 1. Grid Briefing: P8 of 20, SOF 2340, iRating seed 3rd, ahead Rossi (C 1.3), behind Weber (2850), wind 24 km/h
+        $grid = $this->postJson('/api/v1/telemetry/briefing', [
+            'track_slug' => 'spa-up',
+            'track_name' => 'Circuit de Spa-Francorchamps',
+            'track_length_km' => 7.004,
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'session_id' => 99500,
+            'sub_session_id' => 99501,
+            'track_temp_c' => 25.0,
+            'air_temp_c' => 20.0,
+            'is_wet' => false,
+            'fuel_level_l' => 45.0,
+            'reason' => 'session_start',
+            'race_context' => [
+                'session_type' => 'race',
+                'class_position' => 8,
+                'cars_in_class' => 20,
+                'class_sof' => 2340,
+                'expected_class_pos' => 3,
+                'laps_remain' => 10,
+                'wind_speed_kmh' => 24.0,
+                'incident_limit' => 17,
+                'ahead_rival' => ['car_idx' => 2, 'driver_name' => 'Marco Rossi', 'irating' => 2100, 'lic_string' => 'C 1.30'],
+                'behind_rival' => ['car_idx' => 3, 'driver_name' => 'Lukas Weber', 'irating' => 2850, 'lic_string' => 'A 3.90'],
+            ],
+        ], $headers)->assertOk();
+
+        $this->assertNotNull($grid->json('matched_reference_lap_id'), 'Option 1 must auto-import own G61 best lap on entry');
+        $gridSpeech = $grid->json('radio_callouts.0.text');
+        $this->assertStringContainsString('Sales P8 de 20 con SOF de 2340', $gridSpeech);
+        $this->assertStringContainsString('por iRating eres 3º', $gridSpeech);
+        $this->assertStringContainsString('Rossi', $gridSpeech);
+        $this->assertStringContainsString('Weber', $gridSpeech);
+        $this->assertStringContainsString('viento de 24', $gridSpeech);
+
+        // 2. Option 1.B + Tactical Pulse + Live Rival Off-Track + Milestones
+        // Laps 1 & 2 with rival at 1.8s (NOT clean air > 5s) -> corner coaching MUST stay silenced!
+        $lap1 = $this->postJson('/api/v1/telemetry/lap', [
+            'track_slug' => 'spa-up',
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'session_id' => 99500,
+            'sub_session_id' => 99501,
+            'lap_number' => 1,
+            'lap_time_ms' => 139000,
+            'is_clean' => true,
+            'track_temp_c' => 25.0,
+            'samples' => $this->buildDriverEarlyBrakingSamples(139000),
+            'race_context' => [
+                'session_type' => 'race',
+                'class_position' => 6,
+                'laps_remain' => 9,
+                'gap_ahead_s' => 1.8,
+                'ahead_last_lap_ms' => 139050,
+                'gap_behind_s' => 2.4,
+                'ahead_rival' => ['car_idx' => 2, 'driver_name' => 'Marco Rossi', 'off_tracks' => 0],
+            ],
+        ], $headers)->assertCreated();
+        $this->assertNull($lap1->json('coaching_plan'));
+
+        // Lap 2: No major event -> Tactical Race Pulse fires ("P6, delante a 1,8...") + corner coaching still silenced!
+        $lap2 = $this->postJson('/api/v1/telemetry/lap', [
+            'track_slug' => 'spa-up',
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'session_id' => 99500,
+            'sub_session_id' => 99501,
+            'lap_number' => 2,
+            'lap_time_ms' => 139000,
+            'is_clean' => true,
+            'track_temp_c' => 25.0,
+            'samples' => $this->buildDriverEarlyBrakingSamples(139000),
+            'race_context' => [
+                'session_type' => 'race',
+                'class_position' => 6,
+                'laps_remain' => 8,
+                'gap_ahead_s' => 1.8,
+                'ahead_last_lap_ms' => 139050,
+                'gap_behind_s' => 2.4,
+                'ahead_rival' => ['car_idx' => 2, 'driver_name' => 'Marco Rossi', 'off_tracks' => 0],
+            ],
+        ], $headers)->assertCreated();
+        $this->assertNull($lap2->json('coaching_plan'));
+        $lap2Text = implode(' | ', array_column($lap2->json('radio_callouts'), 'text'));
+        $this->assertStringContainsString('P6, delante a 1,8', $lap2Text);
+
+        // Lap 5: Halfway milestone + live rival off_tracks spike (0 -> 1)!
+        $lap5 = $this->postJson('/api/v1/telemetry/lap', [
+            'track_slug' => 'spa-up',
+            'car_name' => 'Porsche 911 GT3 R (992)',
+            'session_id' => 99500,
+            'sub_session_id' => 99501,
+            'lap_number' => 5,
+            'lap_time_ms' => 139000,
+            'is_clean' => true,
+            'track_temp_c' => 25.0,
+            'samples' => $this->buildDriverEarlyBrakingSamples(139000),
+            'race_context' => [
+                'session_type' => 'race',
+                'class_position' => 6,
+                'laps_remain' => 5,
+                'gap_ahead_s' => 1.6,
+                'gap_behind_s' => 2.7,
+                'ahead_rival' => ['car_idx' => 2, 'driver_name' => 'Marco Rossi', 'off_tracks' => 1],
+            ],
+        ], $headers)->assertCreated();
+        $lap5Text = implode(' | ', array_column($lap5->json('radio_callouts'), 'text'));
+        $this->assertStringContainsString('últimas 5 vueltas', $lap5Text);
+        $this->assertStringContainsString('acaba de salirse de pista', $lap5Text);
+
+        // Laps 6, 7, 8 in VERY CLEAN AIR (> 5s gaps) -> 3rd consecutive clean-air lap unlocks 1.B corner coaching!
+        for ($l = 6; $l <= 8; $l++) {
+            $cleanAirResp = $this->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'car_name' => 'Porsche 911 GT3 R (992)',
+                'session_id' => 99500,
+                'sub_session_id' => 99501,
+                'lap_number' => $l,
+                'lap_time_ms' => 139000,
+                'is_clean' => true,
+                'track_temp_c' => 25.0,
+                'samples' => $this->buildDriverEarlyBrakingSamples(139000),
+                'race_context' => [
+                    'session_type' => 'race',
+                    'class_position' => 5,
+                    'laps_remain' => 10 - $l,
+                    'gap_ahead_s' => 7.5,
+                    'gap_behind_s' => 8.2,
+                ],
+            ], $headers)->assertCreated();
+        }
+        $this->assertNotNull($cleanAirResp->json('coaching_plan'), 'Option 1.B should unlock corner cue after >= 3 very-clean-air laps');
+    }
 }

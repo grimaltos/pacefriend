@@ -338,6 +338,12 @@ func TestRivalIntelPitTyreEspionageOffTracksAndLiveDCBrakeBias(t *testing.T) {
 	if rc.AheadRival.LastPitStopS < 5.5 || rc.AheadRival.ChangedTyres {
 		t.Fatalf("expected short fuel-only pit stop (~6s, ChangedTyres=false), got %+v", rc.AheadRival)
 	}
+	if rc.ClassSOF <= 0 {
+		t.Fatalf("expected positive ClassSOF computed for race grid, got %d", rc.ClassSOF)
+	}
+	if rc.PoleRival.DriverName != "Marco Rossi" {
+		t.Fatalf("expected PoleRival Marco Rossi, got %+v", rc.PoleRival)
+	}
 }
 
 type recordSpeaker struct {

@@ -620,6 +620,16 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 	var closestFasterClassSec float32
 	hazardMeters := 0
 
+	// Official iRacing Strength of Field (SOF) & Expected iRating Seed Rank
+	playerIR := meta.CarIRatings[pIdx]
+	sofExpSum := 0.0
+	sofCount := 0
+	higherIRCount := 0
+	if playerIR > 0 {
+		sofExpSum += math.Exp(-float64(playerIR) * math.Ln2 / 1600.0)
+		sofCount++
+	}
+
 	for i := 0; i < telemetry.MaxSimCars; i++ {
 		if i == pIdx || meta.CarIsSpectator[i] {
 			continue
@@ -647,6 +657,14 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 		} else {
 			rc.CarsInClass++
 
+			if ir := meta.CarIRatings[i]; ir > 0 {
+				sofExpSum += math.Exp(-float64(ir) * math.Ln2 / 1600.0)
+				sofCount++
+				if playerIR > 0 && ir > playerIR {
+					higherIRCount++
+				}
+			}
+
 			// Aggregate live dry vs wet lap pace across same-class cars for Crossover detection
 			lastS := frame.CarIdxLastLapTime[i]
 			if lastS > 25.0 && lastS < 500.0 && !frame.CarIdxOnPitRoad[i] {
@@ -661,6 +679,9 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 			}
 
 			if rc.SessionType == "race" && rc.ClassPosition > 0 && cPos > 0 {
+				if cPos == 1 {
+					rc.PoleRival = r.buildRivalIntel(i, frame, meta)
+				}
 				if cPos == rc.ClassPosition-1 {
 					rc.GapAheadSec = computeCarGapSec(cPct, playerPct, frame.CarIdxEstTime[i], frame.CarIdxEstTime[pIdx], estLapSec)
 					rc.AheadLastLapMs = int32(frame.CarIdxLastLapTime[i] * 1000.0)
@@ -698,6 +719,12 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 	}
 
 	rc.CarsInClass++ // Include player car itself
+	if sofCount > 0 && sofExpSum > 0 {
+		rc.ClassSOF = int(math.Round((1600.0 / math.Ln2) * math.Log(float64(sofCount)/sofExpSum)))
+	}
+	if playerIR > 0 {
+		rc.ExpectedClassPos = higherIRCount + 1
+	}
 	if rc.DryCarsCount > 0 {
 		rc.DryCarsAvgLapMs = int32(drySumMs / int64(rc.DryCarsCount))
 	}

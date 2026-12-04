@@ -53,6 +53,7 @@ const previewLoading = ref(false);
 const previewError = ref('');
 const groqTestLoading = ref(false);
 const groqTestResult = ref(null);
+const activeTab = ref('radio');
 let activeAudio = null;
 
 async function testGroqConnection() {
@@ -183,12 +184,42 @@ function revoke(id) {
 <template>
     <Head title="Configuración de Piloto & Cliente" />
     <AppLayout>
-        <div class="mb-8">
-            <p class="text-xs uppercase tracking-widest text-emerald-400 font-semibold mb-1">Personalización de Radio, Garage 61 &amp; Puente Go</p>
-            <h1 class="text-2xl sm:text-3xl font-bold text-white">Ajustes de Piloto y Conexión Local</h1>
+        <div class="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+                <p class="text-xs uppercase tracking-widest text-emerald-400 font-semibold mb-1">Personalización de Radio, Garage 61 &amp; Puente Go</p>
+                <h1 class="text-2xl sm:text-3xl font-bold text-white">Ajustes de Piloto y Conexión Local</h1>
+            </div>
+
+            <div class="inline-flex rounded-xl bg-zinc-900 border border-zinc-800 p-1 text-xs font-semibold">
+                <button
+                    type="button"
+                    @click="activeTab = 'radio'"
+                    class="px-3.5 py-2 rounded-lg transition cursor-pointer"
+                    :class="activeTab === 'radio' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-300 hover:text-white'"
+                >
+                    Radio, Carrera &amp; Voz
+                </button>
+                <button
+                    type="button"
+                    @click="activeTab = 'garage61'"
+                    class="px-3.5 py-2 rounded-lg transition cursor-pointer"
+                    :class="activeTab === 'garage61' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-300 hover:text-white'"
+                >
+                    Garage 61 &amp; ADN
+                </button>
+                <button
+                    type="button"
+                    @click="activeTab = 'client'"
+                    class="px-3.5 py-2 rounded-lg transition cursor-pointer"
+                    :class="activeTab === 'client' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-300 hover:text-white'"
+                >
+                    App Windows &amp; Tokens
+                </button>
+            </div>
         </div>
 
-        <!-- Full-width Engineer Voice, FX & On-Track Callouts -->
+        <!-- TAB 1: Radio, Race Engineer, Groq & Driver Callsign -->
+        <div v-show="activeTab === 'radio'">
         <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-6 mb-8">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5 pb-4 border-b border-zinc-800">
                 <div>
@@ -360,7 +391,7 @@ function revoke(id) {
             </form>
         </div>
 
-        <div class="grid lg:grid-cols-2 gap-8 mb-8">
+        <div class="max-w-2xl mb-8">
             <!-- Driver Callsign & Voice Personalization -->
             <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-6">
                 <h2 class="text-lg font-semibold text-white mb-1">Identidad en Radio (Callsign)</h2>
@@ -388,8 +419,11 @@ function revoke(id) {
                     </button>
                 </form>
             </div>
+        </div>
+        </div>
 
-            <!-- Garage 61 OAuth2 + Progressive Autopilot -->
+        <!-- TAB 2: Garage 61 OAuth2 + Progressive Autopilot + Driver DNA -->
+        <div v-show="activeTab === 'garage61'" class="max-w-3xl mb-8">
             <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-6">
                 <div class="flex items-center justify-between mb-1">
                     <h2 class="text-lg font-semibold text-white">Garage 61 &amp; Autopilot Progresivo</h2>
@@ -486,8 +520,8 @@ function revoke(id) {
             </div>
         </div>
 
-        <!-- Windows Client Download & Sanctum Token Management -->
-        <div class="rounded-2xl bg-zinc-900 border border-zinc-800 p-6">
+        <!-- TAB 3: Windows Client Download & Sanctum Token Management -->
+        <div v-show="activeTab === 'client'" class="rounded-2xl bg-zinc-900 border border-zinc-800 p-6">
             <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b border-zinc-800">
                 <div>
                     <h2 class="text-lg font-semibold text-white mb-1">App para Windows (<code class="text-emerald-400">pacefriend-client.exe</code>)</h2>

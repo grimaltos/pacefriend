@@ -1969,5 +1969,18 @@ class PaceFriendPipelineTest extends TestCase
         ], $headers)->assertOk();
         $hb->assertJsonPath('spotter_enabled', true);
         $this->assertCount(14, $hb->json('spotter_clips'));
+
+        // Toggle Spotter OFF and back ON by voice (PTT)
+        $offVoice = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Desactiva el spotter',
+        ], $headers)->assertOk();
+        $offVoice->assertJsonPath('spotter_enabled', false);
+        $this->assertStringContainsString('Spotter desactivado', $offVoice->json('reply_text'));
+
+        $onVoice = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Activa el spotter',
+        ], $headers)->assertOk();
+        $onVoice->assertJsonPath('spotter_enabled', true);
+        $this->assertCount(14, $onVoice->json('spotter_clips'));
     }
 }

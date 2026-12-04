@@ -875,6 +875,8 @@ class TelemetryLapController extends Controller
             'reply_text' => $result['reply_text'],
             'radio_callouts' => $result['radio_callouts'],
             'pit_commands' => $result['pit_commands'],
+            'spotter_enabled' => $result['spotter_enabled'] ?? null,
+            'spotter_clips' => $result['spotter_clips'] ?? [],
         ]);
     }
 

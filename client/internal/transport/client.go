@@ -81,11 +81,13 @@ type PitStopRequest struct {
 }
 
 type genericRadioResponse struct {
-	Status        string             `json:"status"`
-	Transcript    string             `json:"transcript,omitempty"`
-	ReplyText     string             `json:"reply_text,omitempty"`
-	RadioCallouts []coaching.Callout `json:"radio_callouts,omitempty"`
-	PitCommands   []irsdk.PitCommand `json:"pit_commands,omitempty"`
+	Status         string             `json:"status"`
+	Transcript     string             `json:"transcript,omitempty"`
+	ReplyText      string             `json:"reply_text,omitempty"`
+	RadioCallouts  []coaching.Callout `json:"radio_callouts,omitempty"`
+	PitCommands    []irsdk.PitCommand `json:"pit_commands,omitempty"`
+	SpotterEnabled *bool              `json:"spotter_enabled,omitempty"`
+	SpotterClips   []coaching.Callout `json:"spotter_clips,omitempty"`
 }
 
 // Config configures the background HTTP uploader.
@@ -450,6 +452,22 @@ func (u *Uploader) processAsyncEvent(ctx context.Context, ev asyncEvent) {
 	var parsed genericRadioResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed); err != nil {
 		return
+	}
+
+	if parsed.SpotterEnabled != nil {
+		u.spotterMu.Lock()
+		sp := u.spotter
+		preload := u.spotterPreload
+		u.spotterMu.Unlock()
+		if *parsed.SpotterEnabled && len(parsed.SpotterClips) > 0 && preload != nil {
+			preload(ctx, parsed.SpotterClips)
+			u.spotterMu.Lock()
+			u.spotterLoaded = true
+			u.spotterMu.Unlock()
+		}
+		if sp != nil {
+			sp.SetEnabled(*parsed.SpotterEnabled)
+		}
 	}
 
 	u.executePitCommands(parsed.PitCommands)

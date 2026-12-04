@@ -38,6 +38,7 @@ class NaturalVoiceEngineerService
         private readonly RaceStrategyService $raceStrategy,
         private readonly DriverEngineerProfileService $driverProfile,
         private readonly SetupEngineerService $setupEngineer,
+        private readonly RadioEngineerService $radioEngineer,
     ) {}
 
     /**
@@ -106,8 +107,29 @@ class NaturalVoiceEngineerService
             }
         }
 
-        // 1B. On-demand Practice Setup Mode toggle & garage click consultation
+        // 1B. On-demand Spotter voice toggle ("Activa spotter" / "Desactiva spotter")
         $lowTranscript = Str::lower(Str::ascii($transcript));
+        if (preg_match('/(desactiva|quita|apaga|silencia).*(spotter|espoter)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['spotter_enabled'] = false;
+            $user->forceFill(['preferences' => $prefs])->save();
+            $out = $this->formatOutput($transcript, "Spotter desactivado {$callsign}.", [], $radio);
+            $out['spotter_enabled'] = false;
+
+            return $out;
+        }
+        if (preg_match('/(activa|enciende|pon|habilita).*(spotter|espoter)/', $lowTranscript)) {
+            $prefs = $user->preferences ?? [];
+            $prefs['spotter_enabled'] = true;
+            $user->forceFill(['preferences' => $prefs])->save();
+            $out = $this->formatOutput($transcript, "Spotter activado {$callsign}.", [], $radio);
+            $out['spotter_enabled'] = true;
+            $out['spotter_clips'] = $this->radioEngineer->buildSpotterPack($user);
+
+            return $out;
+        }
+
+        // 1C. On-demand Practice Setup Mode toggle & garage click consultation
         $sessionType = (string) ($raceCtx['session_type'] ?? 'practice');
         if (preg_match('/(desactiva|quita|salir|sal|apaga).*(modo setup|setup)/', $lowTranscript)) {
             if ($session !== null) {

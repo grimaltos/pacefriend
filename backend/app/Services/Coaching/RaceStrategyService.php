@@ -509,7 +509,7 @@ class RaceStrategyService
             $messages[] = "Tráfico de categoría superior llegando a {$s} segundos detrás.";
         }
 
-        // 5. Ajuste en Vivo de Volante (CarSetup: Brake Bias / TC)
+        // 5. Ajuste en Vivo de Volante (CarSetup: Brake Bias / TC) & Predicción de Degradación de Goma
         $setupSnap = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : [];
         if ($setupSnap !== []) {
             $setupSuggestion = $this->driverProfile->evaluateLiveSetupAdjustment(
@@ -521,6 +521,15 @@ class RaceStrategyService
             );
             if ($setupSuggestion !== null) {
                 $messages[] = $setupSuggestion;
+            }
+        }
+
+        if (empty($radioFlags['_tyre_deg_warned']) && $lap->is_clean && ! $lap->is_wet) {
+            $deg = $this->driverProfile->computeStintTyreDegradation($session);
+            if ($deg !== null && $deg['stint_clean_laps'] >= 6 && ($deg['total_drop_ms'] >= 900 || $deg['drop_per_lap_ms'] >= 180)) {
+                $radioFlags['_tyre_deg_warned'] = true;
+                $tenths = max(1, (int) round($deg['drop_per_lap_ms'] / 100.0));
+                $messages[] = "Atento al desgaste {$callsign}: estás cayendo {$tenths} décimas por vuelta respecto al inicio del stint; suaviza volante y tracción.";
             }
         }
 

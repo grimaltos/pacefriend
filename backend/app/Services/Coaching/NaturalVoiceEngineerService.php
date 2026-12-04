@@ -525,6 +525,25 @@ PROMPT;
             }
         }
 
+        // 5B. Tyre wear / Stint pace degradation questions
+        if (preg_match('/(desgaste|degradacion|como van.*(gomas|ruedas|neumaticos)|cuanto caigo)/', $low)) {
+            $deg = is_array($facts['stint_degradation'] ?? null) ? $facts['stint_degradation'] : null;
+            if ($deg !== null && ($deg['total_drop_ms'] ?? 0) >= 250) {
+                $totalS = number_format($deg['total_drop_ms'] / 1000.0, 1, ',', '');
+                $perLapTenths = max(1, (int) round($deg['drop_per_lap_ms'] / 100.0));
+
+                return [
+                    'reply_text' => "Llevas {$deg['stint_clean_laps']} vueltas limpias; pierdes {$totalS} segundos respecto al inicio del stint, unas {$perLapTenths} décimas por vuelta.",
+                    'pit_commands' => [],
+                ];
+            }
+
+            return [
+                'reply_text' => "Las gomas aguantan bien {$callsign}, tu ritmo sigue estable sin caída apreciable.",
+                'pit_commands' => [],
+            ];
+        }
+
         // 6. Current Pit Box status
         if (preg_match('/(box|marcado|preparado|ruedas llevo)/', $low)) {
             $svFlags = (int) ($raceCtx['pit_sv_flags'] ?? 0);
@@ -598,8 +617,13 @@ PROMPT;
         $shortfallL = $lapsRemain !== null ? round(max(0.0, ($lapsRemain * $effFuelPerLap) - $fuelLevelL), 2) : 0.0;
         $trackTempC = (float) ($raceCtx['track_temp_c'] ?? $session?->avg_track_temp_c ?? 25.0);
 
+        $setupArr = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : ($session?->setup_snapshot ?? []);
+        $stintDeg = $session !== null ? $this->driverProfile->computeStintTyreDegradation($session) : null;
+
         return [
             'session_type' => $raceCtx['session_type'] ?? 'practice',
+            'car_name' => $carName,
+            'car_handbook' => CarEngineeringHandbook::forCar($carName, $setupArr),
             'class_position' => $raceCtx['class_position'] ?? null,
             'gap_ahead_s' => $raceCtx['gap_ahead_s'] ?? null,
             'ahead_last_lap_ms' => $raceCtx['ahead_last_lap_ms'] ?? null,
@@ -625,6 +649,7 @@ PROMPT;
             'wet_cars_avg_lap_ms' => $raceCtx['wet_cars_avg_lap_ms'] ?? null,
             'track_temp_c' => $trackTempC,
             'live_setup' => $raceCtx['setup'] ?? null,
+            'stint_degradation' => $stintDeg,
             'driver_profile' => $this->driverProfile->buildVoiceProfileContext($user, $track, $carName, $trackTempC),
         ];
     }

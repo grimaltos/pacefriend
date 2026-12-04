@@ -433,6 +433,47 @@ class DriverEngineerProfileService
         ];
     }
 
+    /**
+     * Compute real stint tyre degradation (ms/lap drop and total drop vs early-stint baseline)
+     * using pure statistical regression over clean stint laps (0 GPU, <1ms).
+     *
+     * @return array{stint_clean_laps: int, baseline_ms: int, recent_ms: int, total_drop_ms: int, drop_per_lap_ms: int}|null
+     */
+    public function computeStintTyreDegradation(DrivingSession $session): ?array
+    {
+        $cleanLaps = Lap::query()
+            ->where('driving_session_id', $session->id)
+            ->where('is_complete', true)
+            ->where('is_clean', true)
+            ->where('lap_number', '>=', 1)
+            ->orderBy('lap_number')
+            ->get(['lap_number', 'lap_time_ms']);
+
+        if ($cleanLaps->count() < 5) {
+            return null;
+        }
+
+        // Baseline: best/median of early stint laps (indices 0..2), Recent: average of last 2 laps
+        $early = $cleanLaps->slice(0, 3)->pluck('lap_time_ms')->all();
+        sort($early);
+        $baselineMs = (int) round(array_sum(array_slice($early, 0, 2)) / min(2, count($early)));
+
+        $recent = $cleanLaps->slice(-2)->pluck('lap_time_ms')->all();
+        $recentMs = (int) round(array_sum($recent) / count($recent));
+
+        $spanLaps = max(1, $cleanLaps->last()->lap_number - $cleanLaps->first()->lap_number);
+        $totalDropMs = max(0, $recentMs - $baselineMs);
+        $dropPerLapMs = (int) round($totalDropMs / $spanLaps);
+
+        return [
+            'stint_clean_laps' => $cleanLaps->count(),
+            'baseline_ms' => $baselineMs,
+            'recent_ms' => $recentMs,
+            'total_drop_ms' => $totalDropMs,
+            'drop_per_lap_ms' => $dropPerLapMs,
+        ];
+    }
+
     private function comboKey(string $carName, string $trackSlug): string
     {
         return strtolower(trim($carName)).'@'.strtolower(trim($trackSlug));

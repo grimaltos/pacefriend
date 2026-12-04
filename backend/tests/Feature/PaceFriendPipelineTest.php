@@ -1846,4 +1846,48 @@ class PaceFriendPipelineTest extends TestCase
         $this->assertStringContainsString('En carrera solo volante', $raceWheelResp->json('reply_text'));
         $this->assertStringNotContainsString('control de tracción', $raceWheelResp->json('reply_text'));
     }
+
+    public function test_car_engineering_handbook_and_stint_tyre_degradation_prediction(): void
+    {
+        $cup9922 = \App\Services\Coaching\CarEngineeringHandbook::forCar('Porsche 911 GT3 Cup (992.2)', ['abs_level' => 4, 'tc_level' => 3]);
+        $this->assertStringContainsString('992.2', $cup9922['class']);
+        $this->assertStringContainsString('ABS 0–11', $cup9922['aids_range']);
+
+        $user = User::factory()->create(['name' => 'Vicent Grimaltos', 'driver_callsign' => 'Vicent']);
+        $token = $user->createToken('deg-test')->plainTextToken;
+        $headers = ['Authorization' => "Bearer {$token}"];
+
+        // Simulate a 6-lap dry stint where tyres degrade from 138.0s -> 139.2s (+1.2s total drop!)
+        $lapTimes = [138000, 138100, 138250, 138600, 138950, 139300];
+        $lastSpeech = '';
+        foreach ($lapTimes as $idx => $ms) {
+            $resp = $this->postJson('/api/v1/telemetry/lap', [
+                'track_slug' => 'spa-up',
+                'car_name' => 'Porsche 911 GT3 Cup (992.2)',
+                'session_id' => 99700,
+                'sub_session_id' => 99701,
+                'lap_number' => $idx + 1,
+                'lap_time_ms' => $ms,
+                'is_clean' => true,
+                'track_temp_c' => 27.0,
+                'samples' => $this->buildDriverEarlyBrakingSamples($ms),
+                'race_context' => [
+                    'session_type' => 'race',
+                    'class_position' => 4,
+                    'laps_remain' => 10 - $idx,
+                ],
+            ], $headers)->assertCreated();
+            $lastSpeech = implode(' | ', array_column($resp->json('radio_callouts'), 'text'));
+        }
+
+        $this->assertStringContainsString('Atento al desgaste', $lastSpeech);
+        $this->assertStringContainsString('décimas por vuelta', $lastSpeech);
+
+        $voiceDeg = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => '¿Cómo van mis gomas?',
+            'race_context' => ['session_type' => 'race'],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('pierdes', $voiceDeg->json('reply_text'));
+        $this->assertStringContainsString('décimas por vuelta', $voiceDeg->json('reply_text'));
+    }
 }

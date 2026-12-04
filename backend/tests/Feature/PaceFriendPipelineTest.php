@@ -1942,6 +1942,7 @@ class PaceFriendPipelineTest extends TestCase
         // Verify Dashboard & Live Pit Wall endpoints render/return JSON cleanly
         $this->actingAs($user, 'web')->get('/dashboard')->assertOk();
         $this->actingAs($user, 'web')->get('/live')->assertOk();
+        $this->actingAs($user, 'web')->get('/help')->assertOk();
         $this->actingAs($user, 'web')->getJson('/live/state')
             ->assertOk()
             ->assertJsonPath('session.setup.wing_setting', '6 deg');

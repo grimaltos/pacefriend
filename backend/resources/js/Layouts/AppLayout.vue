@@ -32,6 +32,7 @@ const navItems = [
     { href: '/references', label: 'Referencias', match: '/references' },
     { href: '/tracks', label: 'Circuitos', match: '/tracks' },
     { href: '/settings', label: 'Ajustes & App', match: '/settings' },
+    { href: '/help', label: 'Guía', match: '/help' },
 ];
 
 function isActive(prefix) {

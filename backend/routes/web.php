@@ -3,6 +3,7 @@
 use App\Http\Controllers\Auth\AuthController;
 use App\Http\Controllers\Web\DashboardController;
 use App\Http\Controllers\Web\DrivingSessionController;
+use App\Http\Controllers\Web\HelpController;
 use App\Http\Controllers\Web\LivePitWallController;
 use App\Http\Controllers\Web\ReferenceLapController;
 use App\Http\Controllers\Web\SettingsController;
@@ -24,6 +25,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
     Route::get('/live', [LivePitWallController::class, 'index'])->name('live.index');
     Route::get('/live/state', [LivePitWallController::class, 'state'])->name('live.state');
+    Route::get('/help', [HelpController::class, 'index'])->name('help.index');
 
     Route::get('/references', [ReferenceLapController::class, 'index'])->name('references.index');
     Route::post('/references', [ReferenceLapController::class, 'store'])->name('references.store');

@@ -321,7 +321,7 @@ class RadioEngineerService
                 $lap,
                 $setup,
                 $radioFlags,
-                $session->laps_count
+                (int) ($session->laps_count ?? 0)
             );
             if ($setupMsg !== null) {
                 $callouts[] = $this->makeCallout(

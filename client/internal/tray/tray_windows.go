@@ -28,6 +28,8 @@ const (
 	nifMessage = 0x00000001
 	nifIcon    = 0x00000002
 	nifTip     = 0x00000004
+	nifInfo    = 0x00000010
+	niifInfo   = 0x00000001
 
 	mfString    = 0x00000000
 	mfChecked   = 0x00000008
@@ -109,7 +111,7 @@ type msgStruct struct {
 	pt      point
 }
 
-// notifyIconDataW matches Win32 NOTIFYICONDATAW basic V1 layout (compatible across Win 10/11).
+// notifyIconDataW matches Win32 NOTIFYICONDATAW V2 layout (supports balloon notifications on Win 10/11).
 type notifyIconDataW struct {
 	cbSize           uint32
 	hWnd             uintptr
@@ -118,6 +120,12 @@ type notifyIconDataW struct {
 	uCallbackMessage uint32
 	hIcon            uintptr
 	szTip            [128]uint16
+	dwState          uint32
+	dwStateMask      uint32
+	szInfo           [256]uint16
+	uTimeoutVersion  uint32
+	szInfoTitle      [64]uint16
+	dwInfoFlags      uint32
 }
 
 // Manager manages the native Windows System Tray icon and right-click context menu.
@@ -162,6 +170,39 @@ func (m *Manager) SetStatus(status string) {
 	nid.uFlags = nifTip
 	copyTip(&nid.szTip, "PaceFriend · "+status)
 	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
+// ShowBalloon displays a non-blocking Windows tray notification toast.
+func (m *Manager) ShowBalloon(title, message string) {
+	if m == nil {
+		return
+	}
+	hwnd := m.hwnd.Load()
+	if hwnd == 0 {
+		return
+	}
+	nid := m.nid
+	nid.uFlags = nifInfo
+	nid.dwInfoFlags = niifInfo
+	nid.uTimeoutVersion = 4000
+	copyUTF16Slice(nid.szInfoTitle[:], title)
+	copyUTF16Slice(nid.szInfo[:], message)
+	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
+func copyUTF16Slice(dst []uint16, s string) {
+	u, err := syscall.UTF16FromString(s)
+	if err != nil {
+		return
+	}
+	n := len(u)
+	if n > len(dst) {
+		n = len(dst)
+	}
+	copy(dst[:n], u[:n])
+	if len(dst) > 0 {
+		dst[len(dst)-1] = 0
+	}
 }
 
 // Close removes the tray icon and stops the Win32 message pump cleanly.

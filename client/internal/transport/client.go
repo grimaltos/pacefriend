@@ -67,13 +67,16 @@ type VoiceQueryRequest struct {
 	Race           *telemetry.RaceContext `json:"race_context,omitempty"`
 }
 
-// PitStopRequest carries unlocked tyre pyrometer readings upon stopping in pits or garage.
+// PitStopRequest carries unlocked tyre pyrometer readings (including 12-band I/M/O) & CarSetup upon stopping in pits or garage.
 type PitStopRequest struct {
-	LFTempC       float32 `json:"lf_temp_c"`
-	RFTempC       float32 `json:"rf_temp_c"`
-	LRTempC       float32 `json:"lr_temp_c"`
-	RRTempC       float32 `json:"rr_temp_c"`
-	LapsCompleted int     `json:"laps_completed"`
+	LFTempC       float32                 `json:"lf_temp_c"`
+	RFTempC       float32                 `json:"rf_temp_c"`
+	LRTempC       float32                 `json:"lr_temp_c"`
+	RRTempC       float32                 `json:"rr_temp_c"`
+	TyreIMOC      [12]float32             `json:"tyre_imo_c,omitempty"`
+	SessionType   string                  `json:"session_type,omitempty"`
+	Setup         *telemetry.SetupSnapshot `json:"setup,omitempty"`
+	LapsCompleted int                     `json:"laps_completed"`
 }
 
 type genericRadioResponse struct {

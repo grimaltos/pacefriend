@@ -1,0 +1,272 @@
+<?php
+
+namespace App\Services\Coaching;
+
+use App\Models\DrivingSession;
+use App\Models\Lap;
+
+class SetupEngineerService
+{
+    /**
+     * Analyze the driver's equipped CarSetup + 12-band I/M/O tyre pyrometer readings + clean lap telemetry
+     * to produce prioritized garage setup clicks (Practice mode only).
+     *
+     * @param  array<int, float|int>|null  $tyreImoC  [LF_L, LF_M, LF_R, RF_L, RF_M, RF_R, LR_L, LR_M, LR_R, RR_L, RR_M, RR_R]
+     * @param  array<string, mixed>|null  $liveSetup
+     * @return array{
+     *   setup: array<string, mixed>,
+     *   has_abs: bool,
+     *   has_tc: bool,
+     *   tyre_imo_summary: array<string, array{inner: float, middle: float, outer: float}>,
+     *   recommendations: array<int, array{priority: int, category: string, parameter: string, current: string, suggested: string, reason_es: string, spoken_short: string}>
+     * }
+     */
+    public function analyzeSessionSetup(
+        DrivingSession $session,
+        ?array $tyreImoC = null,
+        ?array $liveSetup = null,
+        string $driverSymptom = ''
+    ): array {
+        $setup = is_array($liveSetup) && $liveSetup !== []
+            ? $liveSetup
+            : (is_array($session->setup_snapshot) ? $session->setup_snapshot : []);
+
+        $plan = is_array($session->active_coaching_plan) ? $session->active_coaching_plan : [];
+        $imo = is_array($tyreImoC) && count($tyreImoC) >= 12
+            ? $tyreImoC
+            : (is_array($plan['_last_tyre_imo'] ?? null) ? $plan['_last_tyre_imo'] : []);
+
+        $hasAbs = (float) ($setup['abs_level'] ?? 0.0) > 0.0;
+        $hasTc = (float) ($setup['tc_level'] ?? 0.0) > 0.0;
+
+        $tyreSummary = $this->parseTyreImo($imo);
+        $metrics = $this->aggregateSessionCornerTelemetry($session);
+
+        $recs = [];
+        $prio = 1;
+
+        // 1. Camber & Cold Pressure from 12-band I/M/O pyrometers
+        if ($tyreSummary !== []) {
+            foreach (['lf' => 'delantera izquierda', 'rf' => 'delantera derecha'] as $wheel => $label) {
+                if (! isset($tyreSummary[$wheel])) {
+                    continue;
+                }
+                $t = $tyreSummary[$wheel];
+                // iRacing LF: L=outer, R=inner; RF: L=inner, R=outer — compare edge delta safely by checking both
+                $inner = $wheel === 'lf' ? $t['outer'] : $t['inner'];
+                $outer = $wheel === 'lf' ? $t['inner'] : $t['outer'];
+                $camberKey = "{$wheel}_camber_deg";
+                $currCamber = isset($setup[$camberKey]) ? (float) $setup[$camberKey] : null;
+
+                if ($outer > 25.0 && $inner > 25.0 && ($inner - $outer) < 3.0) {
+                    $currStr = $currCamber !== null ? number_format($currCamber, 1, ',', '').'°' : 'actual';
+                    $sugStr = $currCamber !== null ? number_format($currCamber - 0.3, 1, ',', '').'°' : '-0,3° más negativa';
+                    $recs[] = [
+                        'priority' => $prio++,
+                        'category' => 'Neumáticos / Caída',
+                        'parameter' => "Caída {$label}",
+                        'current' => $currStr,
+                        'suggested' => $sugStr,
+                        'reason_es' => "El borde exterior trabaja casi tan caliente como el interior ({$outer} °C vs {$inner} °C); falta caída negativa en apoyo.",
+                        'spoken_short' => "da 0,3 grados más de caída negativa en la {$label}",
+                    ];
+                    break; // 1 front camber recommendation is enough
+                }
+            }
+
+            // Center overheating check -> lower cold pressure
+            foreach (['lf' => 'delanteras', 'lr' => 'traseras'] as $wheel => $axleLabel) {
+                if (! isset($tyreSummary[$wheel])) {
+                    continue;
+                }
+                $t = $tyreSummary[$wheel];
+                $edgeAvg = ($t['inner'] + $t['outer']) / 2.0;
+                if ($edgeAvg > 25.0 && ($t['middle'] - $edgeAvg) >= 2.8) {
+                    $recs[] = [
+                        'priority' => $prio++,
+                        'category' => 'Presiones',
+                        'parameter' => "Presión en frío {$axleLabel}",
+                        'current' => 'Actual',
+                        'suggested' => '-2 a -4 kPa',
+                        'reason_es' => "La banda central ({$t['middle']} °C) supera a los bordes ({$edgeAvg} °C), señal de sobrepresión.",
+                        'spoken_short' => "baja 3 kilopascales la presión en frío {$axleLabel}",
+                    ];
+                    break;
+                }
+            }
+        }
+
+        // 2. Braking & Entry Stability (Brake Bias / ABS)
+        $bb = (float) ($setup['brake_bias_pct'] ?? 0.0);
+        if ($bb >= 54.0 && $metrics['heavy_abs_ratio'] >= 0.40) {
+            $bbCurr = number_format($bb, 1, ',', '').' %';
+            $bbSug = number_format($bb - 0.8, 1, ',', '').' %';
+            $recs[] = [
+                'priority' => $prio++,
+                'category' => 'Frenada',
+                'parameter' => 'Reparto de frenada (Brake Bias)',
+                'current' => $bbCurr,
+                'suggested' => $bbSug,
+                'reason_es' => 'Saturas el eje delantero en frenada; retrasar el reparto acortará la distancia de frenado y ayudará a rotar.',
+                'spoken_short' => "baja el reparto de frenada de {$bbCurr} a {$bbSug}",
+            ];
+        }
+
+        // 3. Mid-corner Understeer vs Exit Oversteer (ARB / Diff / TC)
+        $lowSym = strtolower($driverSymptom);
+        $wantsMoreTurnIn = str_contains($lowSym, 'morro') || str_contains($lowSym, 'subvir') || str_contains($lowSym, 'gira');
+        $wantsMoreTraction = str_contains($lowSym, 'atras') || str_contains($lowSym, 'atrás') || str_contains($lowSym, 'tracc') || str_contains($lowSym, 'sobrevir');
+
+        if ($wantsMoreTurnIn || (! $wantsMoreTraction && $metrics['avg_understeer_deg'] >= 16.0)) {
+            $frontArb = (string) ($setup['front_arb'] ?? '');
+            $recs[] = [
+                'priority' => $prio++,
+                'category' => 'Balance / Suspensión',
+                'parameter' => 'Barra estabilizadora delantera (Front ARB)',
+                'current' => $frontArb !== '' ? $frontArb : 'Actual',
+                'suggested' => '1 clic más blanda',
+                'reason_es' => 'Subviraje sostenido en mitad de curva; ablandar la barra delantera da más mordiente al tren delantero.',
+                'spoken_short' => 'ablanda un clic la estabilizadora delantera',
+            ];
+        }
+
+        if ($wantsMoreTraction || $metrics['late_traction_ratio'] >= 0.35) {
+            $rearArb = (string) ($setup['rear_arb'] ?? '');
+            $recs[] = [
+                'priority' => $prio++,
+                'category' => 'Tracción / Salida',
+                'parameter' => 'Barra estabilizadora trasera (Rear ARB)',
+                'current' => $rearArb !== '' ? $rearArb : 'Actual',
+                'suggested' => '1 clic más blanda',
+                'reason_es' => 'Pérdida de tracción o retraso al dar gas saliendo de vértice; suavizar la trasera estabiliza el eje posterior.',
+                'spoken_short' => 'suaviza un clic la estabilizadora trasera para ganar tracción',
+            ];
+            if ($hasTc) {
+                $tc = (int) round((float) $setup['tc_level']);
+                $recs[] = [
+                    'priority' => $prio++,
+                    'category' => 'Electrónica',
+                    'parameter' => 'Control de Tracción (TC)',
+                    'current' => (string) $tc,
+                    'suggested' => (string) min(11, $tc + 1),
+                    'reason_es' => 'El eje trasero patina al abrir gas; subir un punto de TC protege la goma en tandas largas.',
+                    'spoken_short' => 'sube un punto el control de tracción',
+                ];
+            }
+        }
+
+        if ($recs === [] && $bb > 30.0) {
+            $bbCurr = number_format($bb, 1, ',', '').' %';
+            $recs[] = [
+                'priority' => 1,
+                'category' => 'Balance Base',
+                'parameter' => 'Setup equilibrado',
+                'current' => $bbCurr,
+                'suggested' => 'Mantener base',
+                'reason_es' => 'La telemetría de tus vueltas limpias no muestra saturación de ABS ni subviraje crónico; trabaja referencias antes de tocar muelles.',
+                'spoken_short' => 'el coche está equilibrado, mantén este setup base y céntrate en referencias',
+            ];
+        }
+
+        return [
+            'setup' => $setup,
+            'has_abs' => $hasAbs,
+            'has_tc' => $hasTc,
+            'tyre_imo_summary' => $tyreSummary,
+            'recommendations' => array_slice($recs, 0, 4),
+        ];
+    }
+
+    /**
+     * Format top 2-3 Practice garage clicks into a concise Spanish radio response.
+     *
+     * @param  array<string, mixed>  $analysis
+     */
+    public function formatSpokenPracticeRecommendations(string $callsign, array $analysis): string
+    {
+        $recs = $analysis['recommendations'] ?? [];
+        if ($recs === []) {
+            return "Aún necesito un par de vueltas limpias {$callsign} para darte ajustes fiables de garaje.";
+        }
+
+        $phrases = array_map(
+            static fn (array $r) => $r['spoken_short'],
+            array_slice($recs, 0, 3)
+        );
+
+        return "Propuesta de garaje {$callsign}: ".implode(', y ', $phrases).'.';
+    }
+
+    /**
+     * @param  array<int, float|int>  $imo
+     * @return array<string, array{inner: float, middle: float, outer: float}>
+     */
+    private function parseTyreImo(array $imo): array
+    {
+        if (count($imo) < 12) {
+            return [];
+        }
+
+        $map = [
+            'lf' => [(float) $imo[0], (float) $imo[1], (float) $imo[2]],
+            'rf' => [(float) $imo[3], (float) $imo[4], (float) $imo[5]],
+            'lr' => [(float) $imo[6], (float) $imo[7], (float) $imo[8]],
+            'rr' => [(float) $imo[9], (float) $imo[10], (float) $imo[11]],
+        ];
+
+        $out = [];
+        foreach ($map as $k => [$l, $m, $r]) {
+            if ($l > 20.0 && $m > 20.0 && $r > 20.0) {
+                $out[$k] = [
+                    'inner' => round($l, 1),
+                    'middle' => round($m, 1),
+                    'outer' => round($r, 1),
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @return array{heavy_abs_ratio: float, avg_understeer_deg: float, late_traction_ratio: float}
+     */
+    private function aggregateSessionCornerTelemetry(DrivingSession $session): array
+    {
+        $laps = Lap::query()
+            ->where('driving_session_id', $session->id)
+            ->where('is_complete', true)
+            ->where('is_clean', true)
+            ->orderByDesc('id')
+            ->limit(6)
+            ->get();
+
+        $totalCorners = 0;
+        $heavyAbsCorners = 0;
+        $lateTractionCorners = 0;
+        $understeerSum = 0.0;
+        $understeerCount = 0;
+
+        foreach ($laps as $lap) {
+            foreach (($lap->corner_metrics ?? []) as $cm) {
+                $totalCorners++;
+                if (((float) ($cm['abs_active_ratio'] ?? 0.0)) >= 0.42) {
+                    $heavyAbsCorners++;
+                }
+                if (((float) ($cm['late_throttle_m'] ?? 0.0)) >= 10.0) {
+                    $lateTractionCorners++;
+                }
+                if (isset($cm['understeer_deg'])) {
+                    $understeerSum += (float) $cm['understeer_deg'];
+                    $understeerCount++;
+                }
+            }
+        }
+
+        return [
+            'heavy_abs_ratio' => $totalCorners > 0 ? ($heavyAbsCorners / $totalCorners) : 0.0,
+            'avg_understeer_deg' => $understeerCount > 0 ? ($understeerSum / $understeerCount) : 0.0,
+            'late_traction_ratio' => $totalCorners > 0 ? ($lateTractionCorners / $totalCorners) : 0.0,
+        ];
+    }
+}

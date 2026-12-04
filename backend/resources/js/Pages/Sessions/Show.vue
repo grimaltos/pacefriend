@@ -7,6 +7,7 @@ import { formatDeltaMs, formatLapTime, renderMarkdown } from '../../Utils/format
 const props = defineProps({
     session: Object,
     trajectorySuite: Object,
+    setupAnalysis: Object,
 });
 
 const generating = ref(false);
@@ -171,6 +172,33 @@ function promoteLap(lapId) {
                     {{ session.clean_sectors_count || 0 }}
                 </div>
                 <div class="text-[11px] text-zinc-500 mt-0.5">Incluye sectores limpios de vueltas con 1x y out-laps</div>
+            </div>
+        </div>
+
+        <!-- Practice Garage Setup Engineer Card -->
+        <div v-if="setupAnalysis && setupAnalysis.recommendations?.length" class="rounded-2xl bg-zinc-900 border border-sky-500/25 p-6 mb-8">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                    <h2 class="text-lg font-bold text-white">Ingeniero de Setup (Práctica)</h2>
+                    <p class="text-xs text-zinc-400">
+                        Ajustes clic-a-clic calculados sobre tu <code>CarSetup</code> real y telemetría de esta tanda.
+                        <span v-if="setupAnalysis.has_abs" class="text-emerald-300 ml-1">· ABS activo</span>
+                        <span v-if="setupAnalysis.has_tc" class="text-emerald-300 ml-1">· TC activo</span>
+                    </p>
+                </div>
+                <span class="text-[11px] px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                    Por voz en pista: «Modo setup»
+                </span>
+            </div>
+            <div class="grid md:grid-cols-2 gap-3">
+                <div v-for="rec in setupAnalysis.recommendations" :key="rec.priority" class="rounded-xl bg-zinc-950 border border-zinc-800 p-4">
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <span class="text-[11px] font-semibold uppercase tracking-wider text-sky-400">{{ rec.category }}</span>
+                        <span class="text-xs font-mono text-emerald-300 font-bold">{{ rec.current }} → {{ rec.suggested }}</span>
+                    </div>
+                    <div class="text-sm font-semibold text-white mb-1">{{ rec.parameter }}</div>
+                    <p class="text-xs text-zinc-400 leading-relaxed">{{ rec.reason_es }}</p>
+                </div>
             </div>
         </div>
 

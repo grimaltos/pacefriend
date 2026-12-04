@@ -57,12 +57,27 @@ type RivalIntel struct {
 	SectorMs      [6]int32 `json:"sector_ms,omitempty"`
 }
 
-// SetupSnapshot captures key in-car & garage setup parameters (BrakeBias, ABS, TC, Wing).
+// SetupSnapshot captures key in-car & garage setup parameters (GT3 & Porsche Cup).
 type SetupSnapshot struct {
 	BrakeBiasPct float32 `json:"brake_bias_pct,omitempty"`
 	ABSLevel     float32 `json:"abs_level,omitempty"`
 	TCLevel      float32 `json:"tc_level,omitempty"`
 	WingSetting  string  `json:"wing_setting,omitempty"`
+	FrontARB     string  `json:"front_arb,omitempty"`
+	RearARB      string  `json:"rear_arb,omitempty"`
+	DiffPreload  string  `json:"diff_preload,omitempty"`
+	LFCamberDeg  float32 `json:"lf_camber_deg,omitempty"`
+	RFCamberDeg  float32 `json:"rf_camber_deg,omitempty"`
+	LRCamberDeg  float32 `json:"lr_camber_deg,omitempty"`
+	RRCamberDeg  float32 `json:"rr_camber_deg,omitempty"`
+	LFPresKpa    float32 `json:"lf_pres_kpa,omitempty"`
+	RFPresKpa    float32 `json:"rf_pres_kpa,omitempty"`
+	LRPresKpa    float32 `json:"lr_pres_kpa,omitempty"`
+	RRPresKpa    float32 `json:"rr_pres_kpa,omitempty"`
+	LFRideMM     float32 `json:"lf_ride_mm,omitempty"`
+	RFRideMM     float32 `json:"rf_ride_mm,omitempty"`
+	LRRideMM     float32 `json:"lr_ride_mm,omitempty"`
+	RRRideMM     float32 `json:"rr_ride_mm,omitempty"`
 }
 
 // RaceContext summarizes real-time race, qualifying, weather/crossover, rival gaps,
@@ -128,6 +143,7 @@ type RawFrame struct {
 	TyreRFTempC       float32
 	TyreLRTempC       float32
 	TyreRRTempC       float32
+	TyreIMOC          [12]float32 // LF(L,M,R), RF(L,M,R), LR(L,M,R), RR(L,M,R) in Celsius
 
 	// Session clock, flags, weather & pit-service state
 	SessionNum            int32

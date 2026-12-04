@@ -138,6 +138,7 @@ func main() {
 			OnBindPTT: func() {
 				if trayMgr != nil {
 					trayMgr.SetStatus("Pulsa botón de volante o tecla (10s)...")
+					trayMgr.ShowBalloon("Asignar Botón PTT", "Pulsa ahora el botón de tu volante, botonera o teclado (10 segundos)...")
 				}
 				pttListener.LearnBindingAsync(ctx, func(b config.PTTConfig, ok bool) {
 					if ok {
@@ -145,6 +146,11 @@ func main() {
 							fc.PTT = b
 						})
 						logger.Info("updated Push-To-Talk binding", slog.String("label", b.Label))
+						if trayMgr != nil {
+							trayMgr.ShowBalloon("Botón PTT Asignado", "Nuevo botón: "+b.Label)
+						}
+					} else if trayMgr != nil {
+						trayMgr.ShowBalloon("PTT sin cambios", "No se detectó pulsación en 10 s. Revisa que el volante esté conectado.")
 					}
 					if trayMgr != nil {
 						prev, _ := lastNormalStatus.Load().(string)

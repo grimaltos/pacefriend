@@ -90,6 +90,7 @@ type ridDeviceInfoHID struct {
 	dwVersionNumber uint32
 	usUsagePage     uint16
 	usUsage         uint16
+	_unionPad       [8]byte // RID_DEVICE_INFO union is 24 bytes (keyboard = 6 DWORDs) -> total 32 bytes!
 }
 
 type msgWin32 struct {

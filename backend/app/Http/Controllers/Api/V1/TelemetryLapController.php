@@ -16,6 +16,7 @@ use App\Services\Coaching\NaturalVoiceEngineerService;
 use App\Services\Coaching\RaceStrategyService;
 use App\Services\Coaching\RadioEngineerService;
 use App\Services\Coaching\ReferenceMatcherService;
+use App\Services\Coaching\SetupEngineerService;
 use App\Services\Garage61\Garage61ImporterService;
 use App\Services\Telemetry\TelemetryNormalizerService;
 use Illuminate\Http\JsonResponse;
@@ -33,6 +34,7 @@ class TelemetryLapController extends Controller
         private readonly Garage61ImporterService $g61Importer,
         private readonly CommunityKnowledgeService $communityKnowledge,
         private readonly DriverEngineerProfileService $driverProfile,
+        private readonly SetupEngineerService $setupEngineer,
     ) {}
 
     public function briefing(Request $request): JsonResponse
@@ -874,6 +876,10 @@ class TelemetryLapController extends Controller
             'rf_temp_c' => ['required', 'numeric', 'min:0', 'max:200'],
             'lr_temp_c' => ['required', 'numeric', 'min:0', 'max:200'],
             'rr_temp_c' => ['required', 'numeric', 'min:0', 'max:200'],
+            'tyre_imo_c' => ['nullable', 'array', 'max:12'],
+            'tyre_imo_c.*' => ['numeric', 'min:0', 'max:200'],
+            'session_type' => ['nullable', 'string', 'max:30'],
+            'setup' => ['nullable', 'array'],
             'laps_completed' => ['nullable', 'integer', 'min:0'],
         ]);
 
@@ -887,6 +893,41 @@ class TelemetryLapController extends Controller
             'lr' => (float) $validated['lr_temp_c'],
             'rr' => (float) $validated['rr_temp_c'],
         ], (int) ($validated['laps_completed'] ?? 1));
+
+        $openSession = DrivingSession::query()
+            ->where('user_id', $user->id)
+            ->whereNull('ended_at')
+            ->latest('started_at')
+            ->first();
+
+        if ($openSession !== null) {
+            $plan = is_array($openSession->active_coaching_plan) ? $openSession->active_coaching_plan : [];
+            $imo = is_array($validated['tyre_imo_c'] ?? null) ? $validated['tyre_imo_c'] : [];
+            $setupSnap = is_array($validated['setup'] ?? null) ? $validated['setup'] : null;
+
+            if ($imo !== []) {
+                $plan['_last_tyre_imo'] = $imo;
+                $openSession->update([
+                    'active_coaching_plan' => $plan,
+                    'setup_snapshot' => $setupSnap ?: $openSession->setup_snapshot,
+                ]);
+            } elseif ($setupSnap !== null && $setupSnap !== []) {
+                $openSession->update(['setup_snapshot' => $setupSnap]);
+            }
+
+            $sessionType = (string) ($validated['session_type'] ?? 'practice');
+            if ($sessionType !== 'race' && ! empty($plan['_setup_mode'])) {
+                $analysis = $this->setupEngineer->analyzeSessionSetup($openSession, $imo, $setupSnap);
+                $spokenSetup = $this->setupEngineer->formatSpokenPracticeRecommendations($user->spokenCallsign(), $analysis);
+                $clip = app(\App\Services\Voice\VoiceSynthesisManager::class)->ensureAudioClip($spokenSetup, $user->radioSettings());
+                $callouts[] = [
+                    'id' => 'pit_setup_'.substr($clip['sha256'], 0, 8),
+                    'text' => $spokenSetup,
+                    'audio_url' => $clip['url'],
+                    'audio_sha256' => $clip['sha256'],
+                ];
+            }
+        }
 
         return response()->json([
             'status' => 'ok',

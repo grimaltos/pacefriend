@@ -367,11 +367,15 @@ func (r *Runner) evaluateBriefingAndPitTyres(frame *telemetry.RawFrame, onPitRoa
 		}
 		if exitedToGarage || r.pitStoppedTicks >= 10 {
 			if frame.TyreLFTempC > 25.0 && frame.TyreRFTempC > 25.0 {
+				setupCopy := r.lastRaceCtx.Setup
 				r.uploader.EnqueuePitStop(transport.PitStopRequest{
 					LFTempC:       frame.TyreLFTempC,
 					RFTempC:       frame.TyreRFTempC,
 					LRTempC:       frame.TyreLRTempC,
 					RRTempC:       frame.TyreRRTempC,
+					TyreIMOC:      frame.TyreIMOC,
+					SessionType:   r.lastRaceCtx.SessionType,
+					Setup:         &setupCopy,
 					LapsCompleted: r.stintLaps,
 				})
 			}

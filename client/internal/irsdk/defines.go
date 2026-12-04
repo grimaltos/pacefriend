@@ -712,6 +712,12 @@ func ReadFrameFromMemory(mem []byte, idx *VarIndex, out *telemetry.RawFrame) (bo
 		out.TyreRFTempC = readTyreTempC(row, idx.RFtempCL, idx.RFtempCM, idx.RFtempCR, idx.RFtempM)
 		out.TyreLRTempC = readTyreTempC(row, idx.LRtempCL, idx.LRtempCM, idx.LRtempCR, idx.LRtempM)
 		out.TyreRRTempC = readTyreTempC(row, idx.RRtempCL, idx.RRtempCM, idx.RRtempCR, idx.RRtempM)
+		out.TyreIMOC = [12]float32{
+			readSlotTempC(row, idx.LFtempCL), readSlotTempC(row, idx.LFtempCM), readSlotTempC(row, idx.LFtempCR),
+			readSlotTempC(row, idx.RFtempCL), readSlotTempC(row, idx.RFtempCM), readSlotTempC(row, idx.RFtempCR),
+			readSlotTempC(row, idx.LRtempCL), readSlotTempC(row, idx.LRtempCM), readSlotTempC(row, idx.LRtempCR),
+			readSlotTempC(row, idx.RRtempCL), readSlotTempC(row, idx.RRtempCM), readSlotTempC(row, idx.RRtempCR),
+		}
 
 		// Re-read tickCount for this buffer slot to ensure iRacing did not overwrite
 		// the buffer mid-read (lock-free optimistic concurrency check).
@@ -842,6 +848,20 @@ func readTyreTempC(row []byte, cl, cm, cr, fallbackM varSlot) float32 {
 	return 0
 }
 
+func readSlotTempC(row []byte, s varSlot) float32 {
+	if !s.present {
+		return 0
+	}
+	v := readFloat32(row, s)
+	if v > 200.0 {
+		v -= 273.15
+	}
+	if v < 10.0 || v > 180.0 {
+		return 0
+	}
+	return v
+}
+
 func cString(b []byte) string {
 	if idx := bytes.IndexByte(b, 0); idx >= 0 {
 		return string(b[:idx])
@@ -864,6 +884,7 @@ func ParseSessionInfoYAML(raw []byte) telemetry.SessionMetadata {
 	inSectorsList := false
 	inSessionsList := false
 	inCarSetup := false
+	setupCorner := ""
 
 	lines := strings.Split(string(raw), "\n")
 	for _, line := range lines {
@@ -925,6 +946,29 @@ func ParseSessionInfoYAML(raw []byte) telemetry.SessionMetadata {
 		val := strings.Trim(strings.TrimSpace(trimmed[colonIdx+1:]), `"'`)
 
 		if inCarSetup {
+			switch trimmed {
+			case "LeftFront:":
+				setupCorner = "lf"
+				continue
+			case "RightFront:":
+				setupCorner = "rf"
+				continue
+			case "LeftRear:":
+				setupCorner = "lr"
+				continue
+			case "RightRear:":
+				setupCorner = "rr"
+				continue
+			case "Front:":
+				setupCorner = "front"
+				continue
+			case "Rear:":
+				setupCorner = "rear"
+				continue
+			case "Differential:":
+				setupCorner = "diff"
+				continue
+			}
 			switch key {
 			case "BrakeBias", "BrakePressureBias":
 				if f := parseLeadingFloat(val); f > 30.0 && f < 80.0 {
@@ -941,6 +985,50 @@ func ParseSessionInfoYAML(raw []byte) telemetry.SessionMetadata {
 			case "WingSetting", "RearWing", "WingAngle":
 				if meta.Setup.WingSetting == "" {
 					meta.Setup.WingSetting = val
+				}
+			case "ArbSetting", "AntiRollBar", "ArbBlades", "SwayBar":
+				if setupCorner == "front" || setupCorner == "lf" {
+					meta.Setup.FrontARB = val
+				} else if setupCorner == "rear" || setupCorner == "lr" {
+					meta.Setup.RearARB = val
+				}
+			case "Preload", "DiffPreload", "ClutchPreload":
+				meta.Setup.DiffPreload = val
+			case "Camber":
+				f := parseLeadingFloat(val)
+				switch setupCorner {
+				case "lf":
+					meta.Setup.LFCamberDeg = f
+				case "rf":
+					meta.Setup.RFCamberDeg = f
+				case "lr":
+					meta.Setup.LRCamberDeg = f
+				case "rr":
+					meta.Setup.RRCamberDeg = f
+				}
+			case "ColdPressure", "StartingPressure":
+				f := parseLeadingFloat(val)
+				switch setupCorner {
+				case "lf":
+					meta.Setup.LFPresKpa = f
+				case "rf":
+					meta.Setup.RFPresKpa = f
+				case "lr":
+					meta.Setup.LRPresKpa = f
+				case "rr":
+					meta.Setup.RRPresKpa = f
+				}
+			case "RideHeight":
+				f := parseLeadingFloat(val)
+				switch setupCorner {
+				case "lf":
+					meta.Setup.LFRideMM = f
+				case "rf":
+					meta.Setup.RFRideMM = f
+				case "lr":
+					meta.Setup.LRRideMM = f
+				case "rr":
+					meta.Setup.RRRideMM = f
 				}
 			}
 			continue

@@ -11,4 +11,6 @@ func Start(_ Options) *Manager {
 
 func (m *Manager) SetStatus(_ string) {}
 
+func (m *Manager) ShowBalloon(_, _ string) {}
+
 func (m *Manager) Close() {}

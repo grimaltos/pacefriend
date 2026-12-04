@@ -37,6 +37,7 @@ class NaturalVoiceEngineerService
         private readonly VoiceSynthesisManager $voiceManager,
         private readonly RaceStrategyService $raceStrategy,
         private readonly DriverEngineerProfileService $driverProfile,
+        private readonly SetupEngineerService $setupEngineer,
     ) {}
 
     /**
@@ -102,6 +103,53 @@ class NaturalVoiceEngineerService
                 $reply = "Recibido {$callsign}, mantenemos el box sin cambios.";
 
                 return $this->formatOutput($transcript, $reply, [], $radio);
+            }
+        }
+
+        // 1B. On-demand Practice Setup Mode toggle & garage click consultation
+        $lowTranscript = Str::lower(Str::ascii($transcript));
+        $sessionType = (string) ($raceCtx['session_type'] ?? 'practice');
+        if (preg_match('/(desactiva|quita|salir|sal|apaga).*(modo setup|setup)/', $lowTranscript)) {
+            if ($session !== null) {
+                unset($activePlan['_setup_mode']);
+                $session->update(['active_coaching_plan' => $activePlan !== [] ? $activePlan : null]);
+            }
+
+            return $this->formatOutput($transcript, "Modo setup desactivado {$callsign}, volvemos a foco en conducción.", [], $radio);
+        }
+        if (preg_match('/(activa|inicia|entra|pon|vamos a hacer).*(modo setup)|(^\s*modo setup\s*$)/', $lowTranscript)) {
+            if ($sessionType === 'race') {
+                return $this->formatOutput($transcript, "En carrera el garaje está cerrado {$callsign}; solo podemos ajustar reparto de frenada, ABS o TC desde el volante.", [], $radio);
+            }
+            if ($session !== null) {
+                $activePlan['_setup_mode'] = true;
+                $session->update(['active_coaching_plan' => $activePlan]);
+            }
+
+            return $this->formatOutput($transcript, "Modo setup activado {$callsign}. Da dos o tres vueltas limpias y entra a boxes o pregúntame qué tocar.", [], $radio);
+        }
+        if (preg_match('/(que toco|analiza.*setup|subvir|sobrevir|va de morro|va de atras|que cambio.*(coche|setup))/', $lowTranscript)) {
+            $currSetup = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : ($session?->setup_snapshot ?? []);
+            if ($sessionType === 'race') {
+                $bb = (float) ($currSetup['brake_bias_pct'] ?? 0.0);
+                $tc = (float) ($currSetup['tc_level'] ?? 0.0);
+                $abs = (float) ($currSetup['abs_level'] ?? 0.0);
+                if (str_contains($lowTranscript, 'atras') || str_contains($lowTranscript, 'tracc') || str_contains($lowTranscript, 'sobrevir')) {
+                    $msg = $tc > 0
+                        ? "En carrera solo volante {$callsign}: sube un punto el control de tracción o adelanta un clic el reparto de frenada."
+                        : "En carrera solo volante {$callsign}: adelanta un clic el reparto de frenada para estabilizar la trasera.";
+                } else {
+                    $msg = $abs > 0
+                        ? "En carrera solo volante {$callsign}: baja un clic el reparto de frenada hacia atrás para ayudar a girar en entrada."
+                        : "En carrera solo volante {$callsign}: ajusta el reparto de frenada un clic atrás para ganar rotación.";
+                }
+
+                return $this->formatOutput($transcript, $msg, [], $radio);
+            }
+            if ($session !== null) {
+                $analysis = $this->setupEngineer->analyzeSessionSetup($session, null, $currSetup, $transcript);
+
+                return $this->formatOutput($transcript, $this->setupEngineer->formatSpokenPracticeRecommendations($callsign, $analysis), [], $radio);
             }
         }
 

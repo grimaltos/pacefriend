@@ -1764,4 +1764,86 @@ class PaceFriendPipelineTest extends TestCase
         }
         $this->assertNotNull($cleanAirResp->json('coaching_plan'), 'Option 1.B should unlock corner cue after >= 3 very-clean-air laps');
     }
+
+    public function test_on_demand_practice_setup_mode_imo_garage_clicks_and_race_wheel_only(): void
+    {
+        $user = User::factory()->create([
+            'name' => 'Vicent Grimaltos',
+            'driver_callsign' => 'Vicent',
+        ]);
+        $token = $user->createToken('setup-eng-test')->plainTextToken;
+        $headers = ['Authorization' => "Bearer {$token}"];
+
+        // 1. Practice lap with CarSetup (ABS=4, TC=3, BB=56.2%) + heavy ABS saturation
+        $this->postJson('/api/v1/telemetry/lap', [
+            'track_slug' => 'spa-up',
+            'car_name' => 'Porsche 911 GT3 Cup (992.2)',
+            'session_id' => 99600,
+            'sub_session_id' => 99601,
+            'lap_number' => 1,
+            'lap_time_ms' => 139500,
+            'is_clean' => true,
+            'track_temp_c' => 25.0,
+            'samples' => $this->buildHighGripSamplesWithAbs(139500, true),
+            'race_context' => [
+                'session_type' => 'practice',
+                'setup' => [
+                    'brake_bias_pct' => 56.2,
+                    'abs_level' => 4,
+                    'tc_level' => 3,
+                    'lf_camber_deg' => -3.1,
+                    'front_arb' => '3',
+                    'rear_arb' => '2',
+                ],
+            ],
+        ], $headers)->assertCreated();
+
+        // 2. Voice command: Activate "Modo setup" in Practice
+        $actResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Activa modo setup',
+            'race_context' => ['session_type' => 'practice'],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('Modo setup activado', $actResp->json('reply_text'));
+
+        // 3. Pit stop with 12-band I/M/O temps (LF outer 91°C vs inner 92°C -> needs more negative camber!)
+        $pitResp = $this->postJson('/api/v1/telemetry/pit-stop', [
+            'lf_temp_c' => 91.0,
+            'rf_temp_c' => 86.0,
+            'lr_temp_c' => 84.0,
+            'rr_temp_c' => 83.0,
+            'tyre_imo_c' => [91.0, 90.0, 92.0, 88.0, 86.0, 84.0, 85.0, 84.0, 83.0, 84.0, 83.0, 82.0],
+            'session_type' => 'practice',
+            'laps_completed' => 2,
+        ], $headers)->assertOk();
+        $pitSpeech = implode(' | ', array_column($pitResp->json('radio_callouts'), 'text'));
+        $this->assertStringContainsString('Propuesta de garaje', $pitSpeech);
+        $this->assertStringContainsString('caída negativa', $pitSpeech);
+
+        // 4. Voice symptom query in Practice -> garage clicks, then deactivate
+        $symResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'El coche se va de morro, ¿qué toco en el setup?',
+            'race_context' => ['session_type' => 'practice'],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('estabilizadora delantera', $symResp->json('reply_text'));
+
+        $deactResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Desactiva modo setup',
+            'race_context' => ['session_type' => 'practice'],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('Modo setup desactivado', $deactResp->json('reply_text'));
+
+        // 5. In Race mode, garage is locked -> "Modo setup" refuses & symptom returns wheel-only advice
+        $raceLockResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Modo setup',
+            'race_context' => ['session_type' => 'race'],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('En carrera el garaje está cerrado', $raceLockResp->json('reply_text'));
+
+        $raceWheelResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => 'Se va de atrás, ¿qué toco en el setup?',
+            'race_context' => ['session_type' => 'race', 'setup' => ['brake_bias_pct' => 56.0, 'tc_level' => 0, 'abs_level' => 0]],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('En carrera solo volante', $raceWheelResp->json('reply_text'));
+        $this->assertStringNotContainsString('control de tracción', $raceWheelResp->json('reply_text'));
+    }
 }

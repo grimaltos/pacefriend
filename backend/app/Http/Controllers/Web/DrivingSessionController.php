@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\DrivingSession;
 use App\Models\Lap;
 use App\Models\ReferenceLap;
+use App\Services\Coaching\SetupEngineerService;
 use App\Services\Reports\ProSessionReportService;
 use App\Services\Telemetry\TelemetryNormalizerService;
 use Illuminate\Http\RedirectResponse;
@@ -37,7 +38,7 @@ class DrivingSessionController extends Controller
         ]);
     }
 
-    public function show(Request $request, DrivingSession $session): Response
+    public function show(Request $request, DrivingSession $session, SetupEngineerService $setupEngineer): Response
     {
         abort_unless($session->user_id === $request->user()->id, 403);
 
@@ -49,10 +50,14 @@ class DrivingSessionController extends Controller
         ]);
 
         $trajectorySuite = $this->resolveInteractiveTrajectorySuite($session);
+        $setupAnalysis = ($session->setup_snapshot !== null || $session->clean_laps_count > 0)
+            ? $setupEngineer->analyzeSessionSetup($session)
+            : null;
 
         return Inertia::render('Sessions/Show', [
             'session' => $session,
             'trajectorySuite' => $trajectorySuite,
+            'setupAnalysis' => $setupAnalysis,
         ]);
     }
 

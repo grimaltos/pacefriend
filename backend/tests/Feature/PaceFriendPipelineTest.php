@@ -1506,6 +1506,12 @@ class PaceFriendPipelineTest extends TestCase
             $g61CsvRows[] = "{$i},".(($i >= 25 && $i <= 30) ? '28.0,0.1,0.9,2,' : '72.0,1.0,0.0,6,').$tSec;
         }
         Http::fake([
+            'https://garage61.net/api/v1/tracks' => Http::response([
+                'items' => [['id' => 77, 'name' => 'Autodromo Nazionale Monza', 'variant' => 'Full', 'platform' => 'iracing']],
+            ], 200),
+            'https://garage61.net/api/v1/analyses*' => Http::response([
+                'items' => [['id' => 'an_1', 'track' => ['id' => 77, 'name' => 'Autodromo Nazionale Monza']]],
+            ], 200),
             'https://garage61.net/api/v1/laps*' => function ($req) use ($g61CsvRows) {
                 if (str_ends_with($req->url(), '/csv')) {
                     return Http::response(implode("\n", $g61CsvRows), 200);
@@ -1522,6 +1528,8 @@ class PaceFriendPipelineTest extends TestCase
                         'driver' => ['firstName' => 'Vicent', 'lastName' => 'Grimaltos'],
                     ], 200);
                 }
+                parse_str((string) parse_url($req->url(), PHP_URL_QUERY), $q);
+                $this->assertNotEmpty($q['tracks'] ?? null, 'Garage 61 /laps requires non-empty tracks query param');
 
                 return Http::response([
                     'items' => [[

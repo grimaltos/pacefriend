@@ -287,7 +287,72 @@ class DriverEngineerProfileService
     public function syncFromGarage61History(User $user): array
     {
         $token = $this->g61OAuth->resolveValidAccessToken($user);
-        $rawLaps = $this->g61Client->searchLaps($token, ['drivers' => 'me']);
+
+        // Garage 61 /api/v1/laps requires `tracks` (comma-separated track IDs).
+        // Gather G61 track IDs from: (1) tracks already driven/cached, (2) user's G61 analyses, (3) curated tracks.
+        $trackIds = [];
+        $candidateTracks = Track::query()
+            ->whereNotNull('garage61_track_id')
+            ->orWhereHas('drivingSessions', static fn ($q) => $q->where('user_id', $user->id))
+            ->orWhereHas('referenceLaps', static fn ($q) => $q->where('user_id', $user->id))
+            ->limit(24)
+            ->get();
+
+        foreach ($candidateTracks as $tr) {
+            if ($tr->garage61_track_id !== null) {
+                $trackIds[(int) $tr->garage61_track_id] = (int) $tr->garage61_track_id;
+            } else {
+                $ids = $this->g61Client->resolveTrackAndCarIds($token, $tr, '');
+                if ($ids['track_id'] !== null) {
+                    $trackIds[(int) $ids['track_id']] = (int) $ids['track_id'];
+                }
+            }
+        }
+
+        if (count($trackIds) < 12) {
+            foreach ($this->g61Client->listAnalyses($token) as $an) {
+                $tid = is_array($an['track'] ?? null) ? ($an['track']['id'] ?? null) : ($an['track_id'] ?? null);
+                if (is_numeric($tid) && (int) $tid > 0) {
+                    $trackIds[(int) $tid] = (int) $tid;
+                }
+            }
+        }
+
+        if (count($trackIds) < 10) {
+            foreach (Track::query()->limit(18)->get() as $tr) {
+                if (count($trackIds) >= 20) {
+                    break;
+                }
+                if ($tr->garage61_track_id !== null) {
+                    $trackIds[(int) $tr->garage61_track_id] = (int) $tr->garage61_track_id;
+                    continue;
+                }
+                $ids = $this->g61Client->resolveTrackAndCarIds($token, $tr, '');
+                if ($ids['track_id'] !== null) {
+                    $trackIds[(int) $ids['track_id']] = (int) $ids['track_id'];
+                }
+            }
+        }
+
+        $rawLaps = [];
+        $lastErr = null;
+        foreach (array_chunk(array_values($trackIds), 10) as $chunk) {
+            try {
+                $batch = $this->g61Client->searchLaps($token, [
+                    'drivers' => 'me',
+                    'tracks' => implode(',', $chunk),
+                ]);
+                foreach ($batch as $item) {
+                    $rawLaps[] = $item;
+                }
+            } catch (\RuntimeException $e) {
+                $lastErr = $e;
+            }
+        }
+
+        if ($rawLaps === [] && $lastErr !== null && $trackIds !== []) {
+            throw $lastErr;
+        }
 
         $profile = $this->getOrCreateProfile($user);
         $fuelHistory = is_array($profile->car_fuel_history) ? $profile->car_fuel_history : [];

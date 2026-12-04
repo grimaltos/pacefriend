@@ -131,19 +131,21 @@ class Garage61ClientService
 
         $g61CarId = null;
         $carNeedle = strtolower(trim($carName));
-        $bestCarScore = 0;
-        $carTokens = $this->tokenize($carName);
+        if ($carNeedle !== '') {
+            $bestCarScore = 0;
+            $carTokens = $this->tokenize($carName);
 
-        foreach ($this->listCars($token) as $gc) {
-            $cName = strtolower(trim((string) ($gc['name'] ?? '')));
-            if ($cName === $carNeedle) {
-                $g61CarId = (int) $gc['id'];
-                break;
-            }
-            $overlap = count(array_intersect($carTokens, $this->tokenize($cName)));
-            if ($overlap > $bestCarScore && $overlap >= 2) {
-                $bestCarScore = $overlap;
-                $g61CarId = (int) $gc['id'];
+            foreach ($this->listCars($token) as $gc) {
+                $cName = strtolower(trim((string) ($gc['name'] ?? '')));
+                if ($cName === $carNeedle) {
+                    $g61CarId = (int) $gc['id'];
+                    break;
+                }
+                $overlap = count(array_intersect($carTokens, $this->tokenize($cName)));
+                if ($overlap > $bestCarScore && $overlap >= 2) {
+                    $bestCarScore = $overlap;
+                    $g61CarId = (int) $gc['id'];
+                }
             }
         }
 
@@ -174,7 +176,7 @@ class Garage61ClientService
             'limit' => 40,
         ], $query), static fn ($v) => $v !== null && $v !== '');
 
-        if (empty($params['tracks']) && ($params['drivers'] ?? '') !== 'me') {
+        if (empty($params['tracks'])) {
             throw new RuntimeException('No se pudo mapear el circuito en Garage 61. Selecciónalo en el desplegable de G61.');
         }
 
@@ -327,7 +329,7 @@ class Garage61ClientService
     private function formatApiError(Response $resp, string $prefix): string
     {
         $status = $resp->status();
-        $apiMsg = (string) ($resp->json('message') ?? '');
+        $apiMsg = trim((string) ($resp->json('message') ?? $resp->json('error') ?? $resp->json('detail') ?? ''));
 
         if ($status === 403) {
             return "{$prefix} (HTTP 403 Acceso Denegado). En la API de Garage 61 por defecto solo tienes acceso a tus propias vueltas y a las de tus compañeros de equipo. Si es una vuelta pública de un piloto externo, descárgala como CSV desde la web de Garage 61 y súbela en la pestaña 'Subir Archivo'.";

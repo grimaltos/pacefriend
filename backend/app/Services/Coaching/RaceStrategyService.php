@@ -776,12 +776,14 @@ class RaceStrategyService
 
     private function spokenLapTime(int $ms): string
     {
-        $totalSec = intdiv($ms, 1000);
-        $min = intdiv($totalSec, 60);
-        $sec = $totalSec % 60;
-        $tenths = intdiv($ms % 1000, 100);
+        $totalTenths = (int) round($ms / 100.0);
+        $min = intdiv($totalTenths, 600);
+        $remTenths = $totalTenths % 600;
+        $sec = intdiv($remTenths, 10);
+        $tenths = $remTenths % 10;
+        $secStr = $sec < 10 ? "cero {$sec}" : (string) $sec;
 
-        return $min > 0 ? "{$min} {$sec} punto {$tenths}" : "{$sec} punto {$tenths}";
+        return $min > 0 ? "{$min} {$secStr} punto {$tenths}" : "{$sec} punto {$tenths}";
     }
 
     /**

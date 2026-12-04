@@ -74,9 +74,21 @@ type Runner struct {
 	lapStartWall      time.Time
 	lapStartIncidents int32
 	lapStartFuelL     float32
-	prevIncidents     int32
-	prevPct           float32
-	completedLaps     int
+	prevIncidents         int32
+	prevPct               float32
+	prevSessionTimeSec    float64
+	prevLastLapTimeSec    float32
+	completedLaps         int
+
+	// Deferred lap emission (up to 5 ticks / 250ms) so IRSDK LapLastLapTime
+	// has time to update after start/finish crossing and never leaks lap N-1.
+	hasPendingLap         bool
+	pendingLap            telemetry.CompletedLap
+	pendingBatch          *buffer.SampleBatch
+	pendingElapsedSec     float64
+	pendingWallDur        time.Duration
+	pendingPrevLastLapSec float32
+	pendingTicksLeft      int
 
 	// Engineer radio briefing & pit tyre pyrometer state
 	briefingSent          bool
@@ -152,10 +164,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			r.flushPendingLapWithFallback()
 			return nil
 		case now := <-ticker.C:
 			ok, err := r.source.ReadFrame(&frame)
 			if err != nil {
+				r.flushPendingLapWithFallback()
 				return err
 			}
 			if !ok {
@@ -175,6 +189,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 			}
 			if stop := r.ProcessFrame(now, &frame); stop {
+				r.flushPendingLapWithFallback()
 				return nil
 			}
 		}
@@ -192,6 +207,17 @@ func (r *Runner) ProcessFrame(now time.Time, frame *telemetry.RawFrame) (stop bo
 	currLap := frame.Sample.Lap
 	currPct := frame.Sample.LapDistPct
 	onPitRoad := frame.Sample.Flags&telemetry.FlagOnPitRoad != 0
+
+	if r.hasPendingLap {
+		if frame.LapLastLapTimeSec > 5.0 && math.Abs(float64(frame.LapLastLapTimeSec-r.pendingPrevLastLapSec)) > 0.0005 {
+			r.pendingLap.LapTimeMs = uint32(math.Round(float64(frame.LapLastLapTimeSec) * 1000.0))
+			r.flushPendingLap()
+		} else if r.pendingTicksLeft <= 1 || !frame.IsOnTrack || currLap != r.activeLap {
+			r.flushPendingLapWithFallback()
+		} else {
+			r.pendingTicksLeft--
+		}
+	}
 
 	rc, hazardAheadMeters := r.computeLiveRaceContext(frame, &r.cachedMeta)
 	r.lastRaceCtx = rc
@@ -240,6 +266,10 @@ func (r *Runner) ProcessFrame(now time.Time, frame *telemetry.RawFrame) (stop bo
 	} else if currLap != r.activeLap {
 		crossedFinishLine := currLap == r.activeLap+1 && r.prevPct > 0.80 && currPct < 0.20 && !onPitRoad
 		willEmitLap := crossedFinishLine && r.fullFlyingLap && r.ring.Len() >= r.cfg.MinSamplesPerLap
+		crossSec := frame.SessionTimeSec
+		if crossedFinishLine {
+			crossSec = r.interpolateCrossingTime(frame.SessionTimeSec, currPct)
+		}
 
 		// Out-laps / non-flying laps: still salvage the final partial before the ring resets.
 		if crossedFinishLine && !willEmitLap {
@@ -250,7 +280,7 @@ func (r *Runner) ProcessFrame(now time.Time, frame *telemetry.RawFrame) (stop bo
 		}
 
 		if willEmitLap {
-			r.emitCompletedLap(now, frame)
+			r.emitCompletedLap(now, frame, crossSec)
 			r.completedLaps++
 			r.stintLaps++
 			if r.cfg.MaxLaps > 0 && r.completedLaps >= r.cfg.MaxLaps {
@@ -271,7 +301,7 @@ func (r *Runner) ProcessFrame(now time.Time, frame *telemetry.RawFrame) (stop bo
 		r.lapMinFrontRideMM = 0
 		r.lapMinRearRideMM = 0
 		r.lapMaxSpeedKmh = 0
-		r.lapStartTimeSec = frame.SessionTimeSec
+		r.lapStartTimeSec = crossSec
 		r.lapStartWall = now
 		r.lapStartIncidents = frame.IncidentCount
 		r.lapStartFuelL = frame.FuelLevelL
@@ -308,6 +338,10 @@ func (r *Runner) ProcessFrame(now time.Time, frame *telemetry.RawFrame) (stop bo
 	}
 
 	r.prevPct = currPct
+	r.prevSessionTimeSec = frame.SessionTimeSec
+	if frame.LapLastLapTimeSec > 5.0 {
+		r.prevLastLapTimeSec = frame.LapLastLapTimeSec
+	}
 	return false
 }
 
@@ -485,21 +519,28 @@ func (r *Runner) emitSector(frame *telemetry.RawFrame, lap int32, num int, start
 	}, batch)
 }
 
-func (r *Runner) emitCompletedLap(now time.Time, crossingFrame *telemetry.RawFrame) {
+func (r *Runner) interpolateCrossingTime(currSessionTimeSec float64, currPct float32) float64 {
+	if r.prevSessionTimeSec <= 0 || currSessionTimeSec <= r.prevSessionTimeSec || r.prevPct <= 0.80 || currPct >= 0.20 {
+		return currSessionTimeSec
+	}
+	dPrev := 1.0 - float64(r.prevPct)
+	dCurr := float64(currPct)
+	total := dPrev + dCurr
+	if total <= 0 {
+		return currSessionTimeSec
+	}
+	alpha := dPrev / total
+	return r.prevSessionTimeSec + alpha*(currSessionTimeSec-r.prevSessionTimeSec)
+}
+
+func (r *Runner) emitCompletedLap(now time.Time, crossingFrame *telemetry.RawFrame, crossSec float64) {
 	batch := r.ring.SnapshotAndReset(r.pool)
 	if batch == nil {
 		return
 	}
 
-	var lapTimeMs uint32
-	switch {
-	case crossingFrame.LapLastLapTimeSec > 5.0:
-		lapTimeMs = uint32(crossingFrame.LapLastLapTimeSec * 1000.0)
-	case crossingFrame.SessionTimeSec > r.lapStartTimeSec:
-		lapTimeMs = uint32((crossingFrame.SessionTimeSec - r.lapStartTimeSec) * 1000.0)
-	default:
-		lapTimeMs = uint32(now.Sub(r.lapStartWall).Milliseconds())
-	}
+	elapsedSec := crossSec - r.lapStartTimeSec
+	wallDur := now.Sub(r.lapStartWall)
 
 	incDelta := crossingFrame.IncidentCount - r.lapStartIncidents
 	if incDelta < 0 {
@@ -526,7 +567,6 @@ func (r *Runner) emitCompletedLap(now time.Time, crossingFrame *telemetry.RawFra
 		SessionID:     meta.SessionID,
 		SubSessionID:  meta.SubSessionID,
 		LapNumber:     r.activeLap,
-		LapTimeMs:     lapTimeMs,
 		IsClean:       isClean,
 		IncidentDelta: incDelta,
 		TrackTempC:    crossingFrame.TrackTempC,
@@ -539,6 +579,49 @@ func (r *Runner) emitCompletedLap(now time.Time, crossingFrame *telemetry.RawFra
 		Race:          &rcCopy,
 	}
 
+	// Only accept LapLastLapTimeSec immediately if iRacing already updated it for this lap
+	// (distinct from the previous lap's LapLastLapTimeSec). Otherwise wait up to 5 ticks (~250ms)
+	// before falling back to the interpolated SessionTime delta so stale lap N-1 times never leak.
+	if crossingFrame.LapLastLapTimeSec > 5.0 && math.Abs(float64(crossingFrame.LapLastLapTimeSec-r.prevLastLapTimeSec)) > 0.0005 {
+		completed.LapTimeMs = uint32(math.Round(float64(crossingFrame.LapLastLapTimeSec) * 1000.0))
+		r.dispatchCompletedLap(completed, batch)
+		return
+	}
+
+	r.hasPendingLap = true
+	r.pendingLap = completed
+	r.pendingBatch = batch
+	r.pendingElapsedSec = elapsedSec
+	r.pendingWallDur = wallDur
+	r.pendingPrevLastLapSec = r.prevLastLapTimeSec
+	r.pendingTicksLeft = 5
+}
+
+func (r *Runner) flushPendingLapWithFallback() {
+	if !r.hasPendingLap {
+		return
+	}
+	switch {
+	case r.pendingElapsedSec > 5.0:
+		r.pendingLap.LapTimeMs = uint32(math.Round(r.pendingElapsedSec * 1000.0))
+	case r.pendingWallDur > 0:
+		r.pendingLap.LapTimeMs = uint32(r.pendingWallDur.Milliseconds())
+	}
+	r.flushPendingLap()
+}
+
+func (r *Runner) flushPendingLap() {
+	if !r.hasPendingLap {
+		return
+	}
+	completed := r.pendingLap
+	batch := r.pendingBatch
+	r.hasPendingLap = false
+	r.pendingBatch = nil
+	r.dispatchCompletedLap(completed, batch)
+}
+
+func (r *Runner) dispatchCompletedLap(completed telemetry.CompletedLap, batch *buffer.SampleBatch) {
 	if r.logger != nil {
 		r.logger.Info("flying lap completed",
 			slog.Int("lap", int(completed.LapNumber)),
@@ -554,7 +637,7 @@ func (r *Runner) emitCompletedLap(now time.Time, crossingFrame *telemetry.RawFra
 
 	if r.uploader != nil {
 		r.uploader.Enqueue(completed, batch)
-	} else {
+	} else if batch != nil {
 		r.pool.Release(batch)
 	}
 }

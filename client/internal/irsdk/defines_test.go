@@ -173,9 +173,9 @@ CarSetup:
 		t.Fatalf("expected parsed rival metadata for CarIdx 1, got name=%q ir=%d lic=%q", meta.CarDriverNames[1], meta.CarIRatings[1], meta.CarLicStrings[1])
 	}
 
-	// Build a minimal memory block with TrackWetness, WeatherDeclaredWet, and Precipitation
+	// Build a minimal memory block with TrackWetness, WeatherDeclaredWet, Precipitation, and EngineWarnings
 	bufLen := 48
-	numVars := 9
+	numVars := 10
 	varHdrOff := HeaderSize
 	dataOff := varHdrOff + numVars*VarHeaderSize
 	mem := make([]byte, dataOff+bufLen)
@@ -206,6 +206,7 @@ CarSetup:
 	putVar(6, "TrackWetness", VarTypeInt, 24)
 	putVar(7, "WeatherDeclaredWet", VarTypeBool, 28)
 	putVar(8, "Precipitation", VarTypeFloat, 32)
+	putVar(9, "EngineWarnings", VarTypeBitField, 36)
 
 	idx, err := IndexVariables(mem, &Header{
 		Ver: 2, Status: StatusConnected, NumVars: int32(numVars),
@@ -234,5 +235,15 @@ CarSetup:
 	binary.LittleEndian.PutUint32(row[24:28], 4)
 	if _, _ = ReadFrameFromMemory(mem, idx, &frame); !frame.IsWet {
 		t.Fatalf("expected IsWet=true when TrackWetness=4 (ModeratelyWet)")
+	}
+
+	// Case 3: EngineWarnings pit speed limiter bit (0x10) -> PitLimiterOn MUST be true!
+	binary.LittleEndian.PutUint32(row[36:40], 0x10)
+	if _, _ = ReadFrameFromMemory(mem, idx, &frame); !frame.PitLimiterOn {
+		t.Fatalf("expected PitLimiterOn=true when EngineWarnings & 0x10 != 0")
+	}
+	binary.LittleEndian.PutUint32(row[36:40], 0x00)
+	if _, _ = ReadFrameFromMemory(mem, idx, &frame); frame.PitLimiterOn {
+		t.Fatalf("expected PitLimiterOn=false when EngineWarnings & 0x10 == 0")
 	}
 }

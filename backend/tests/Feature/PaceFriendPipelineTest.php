@@ -1924,8 +1924,14 @@ class PaceFriendPipelineTest extends TestCase
             'transcript' => 'Se va de morro en rápida, ¿qué toco en el setup?',
             'race_context' => ['session_type' => 'practice'],
         ], $headers)->assertOk();
-        $this->assertStringContainsString('dos milímetros la altura delantera', $botResp->json('reply_text'));
-        $this->assertStringContainsString('alerón trasero', $botResp->json('reply_text'));
+        $this->assertStringContainsString('altura delantera de 52 a 54 milímetros', $botResp->json('reply_text'));
+        $this->assertStringContainsString('alerón trasero de 6 a 5', $botResp->json('reply_text'));
+
+        $timeResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => '¿Qué hora es?',
+            'race_context' => ['session_type' => 'practice'],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('Son las ', $timeResp->json('reply_text'));
 
         // Test Groq connection endpoint
         Http::fake([

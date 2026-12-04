@@ -208,6 +208,7 @@ type VarIndex struct {
 	DCABS                 varSlot
 	DCTractionControl     varSlot
 	CarLeftRight          varSlot
+	EngineWarnings        varSlot
 	DCPitSpeedLimiter     varSlot
 
 	// 64-car live grid telemetry arrays (for race combat mute, rival pace, crossover & hazard radar)
@@ -374,6 +375,8 @@ func IndexVariables(mem []byte, hdr *Header) (*VarIndex, error) {
 			}
 		case "CarLeftRight":
 			idx.CarLeftRight = slot
+		case "EngineWarnings":
+			idx.EngineWarnings = slot
 		case "dcPitSpeedLimiter":
 			idx.DCPitSpeedLimiter = slot
 		case "CarIdxLapDistPct":
@@ -715,11 +718,15 @@ func ReadFrameFromMemory(mem []byte, idx *VarIndex, out *telemetry.RawFrame) (bo
 		} else {
 			out.CarLeftRight = 0
 		}
-		if idx.DCPitSpeedLimiter.present {
-			out.PitLimiterOn = readInt32(row, idx.DCPitSpeedLimiter) != 0
-		} else {
-			out.PitLimiterOn = false
+		const irsdkPitSpeedLimiterWarning = 0x00000010
+		pitLimiterActive := false
+		if idx.EngineWarnings.present {
+			pitLimiterActive = (uint32(readInt32(row, idx.EngineWarnings)) & irsdkPitSpeedLimiterWarning) != 0
 		}
+		if !pitLimiterActive && idx.DCPitSpeedLimiter.present {
+			pitLimiterActive = readInt32(row, idx.DCPitSpeedLimiter) != 0
+		}
+		out.PitLimiterOn = pitLimiterActive
 		if idx.PlayerTrackSurface.present {
 			out.PlayerTrackSurface = readInt32(row, idx.PlayerTrackSurface)
 		} else {

@@ -334,8 +334,8 @@ class NaturalVoiceEngineerService
         $model = (string) config('pacefriend.groq.chat_model', 'llama-3.3-70b-versatile');
 
         $systemPrompt = <<<PROMPT
-Eres el Ingeniero Jefe de Muro en iRacing de {$callsign}. Responde SIEMPRE en JSON estricto con este esquema exacto:
-{"reply_text": "respuesta hablada en español de España, directa, estilo F1, máximo 25 palabras", "pit_commands": [{"action": "...", "value": 0}]}
+Eres el Ingeniero Jefe de Muro en iRacing de {$callsign}, cercano, agudo y natural como un ingeniero de F1. Responde SIEMPRE en JSON estricto con este esquema exacto:
+{"reply_text": "respuesta hablada en español de España, directa y natural, máximo 35 palabras", "pit_commands": [{"action": "...", "value": 0}]}
 
 Acciones válidas en pit_commands (solo incluye acciones si el piloto pide configurar/cambiar algo del box o confirma una propuesta):
 - "clear_tires" (value: 0) -> no cambiar ruedas / desmarcar gomas
@@ -346,7 +346,10 @@ Acciones válidas en pit_commands (solo incluye acciones si el piloto pide confi
 - "clear_fuel" (value: 0) -> no echar gasolina
 - "fast_repair" (value: 0) | "clear_fr" (value: 0)
 - "tearoff" (value: 0) | "clear_all" (value: 0)
-Si solo hace una pregunta informativa, devuelve "pit_commands": []. Usa cifras exactas del JSON de telemetría.
+
+Reglas:
+1. Si pregunta por telemetría, rivales, gasolina, meteo o setup, usa cifras exactas de telemetry_facts (y si pide ajustes de setup, indica el parámetro exacto y el valor objetivo).
+2. Si pregunta cualquier cosa general o fuera de carrera (por ejemplo la hora actual usando current_local_time, el día usando current_date, charla breve o dudas generales), respóndele con total naturalidad y buen humor por radio, con "pit_commands": [].
 PROMPT;
 
         $userPayload = json_encode([
@@ -360,8 +363,8 @@ PROMPT;
                 ->withToken($apiKey)
                 ->post("{$baseUrl}/chat/completions", [
                     'model' => $model,
-                    'temperature' => 0.15,
-                    'max_tokens' => 200,
+                    'temperature' => 0.25,
+                    'max_tokens' => 260,
                     'response_format' => ['type' => 'json_object'],
                     'messages' => [
                         ['role' => 'system', 'content' => $systemPrompt],
@@ -671,6 +674,22 @@ PROMPT;
             ];
         }
 
+        // 6B. Local Time / Date questions (0 ms deterministic fallback)
+        if (preg_match('/\b(que hora|dime la hora|hora es|que dia|fecha)\b/', $low)) {
+            $nowLocal = now()->timezone((string) config('app.timezone', 'Europe/Madrid'));
+            if (str_contains($low, 'dia') || str_contains($low, 'fecha')) {
+                return [
+                    'reply_text' => "Hoy estamos a {$nowLocal->format('d/m/Y')}, {$nowLocal->format('H:i')}, {$callsign}.",
+                    'pit_commands' => [],
+                ];
+            }
+
+            return [
+                'reply_text' => "Son las {$nowLocal->format('H:i')}, {$callsign}.",
+                'pit_commands' => [],
+            ];
+        }
+
         return [
             'reply_text' => "Te copio {$callsign}. Dime si quieres ajustar gasolina, ruedas, compuesto o consultar huecos y meteo.",
             'pit_commands' => [],
@@ -732,7 +751,11 @@ PROMPT;
         $setupArr = is_array($raceCtx['setup'] ?? null) ? $raceCtx['setup'] : ($session?->setup_snapshot ?? []);
         $stintDeg = $session !== null ? $this->driverProfile->computeStintTyreDegradation($session) : null;
 
+        $nowLocal = now()->timezone((string) config('app.timezone', 'Europe/Madrid'));
+
         return [
+            'current_local_time' => $nowLocal->format('H:i'),
+            'current_date' => $nowLocal->format('d/m/Y'),
             'session_type' => $raceCtx['session_type'] ?? 'practice',
             'car_name' => $carName,
             'car_handbook' => CarEngineeringHandbook::forCar($carName, $setupArr),

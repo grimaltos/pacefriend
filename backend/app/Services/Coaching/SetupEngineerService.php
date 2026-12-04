@@ -74,7 +74,7 @@ class SetupEngineerService
                 }
             }
 
-            // Center overheating check -> lower cold pressure
+            // Center overheating check -> lower cold pressure (exact kPa from CarSetup)
             foreach (['lf' => 'delanteras', 'lr' => 'traseras'] as $wheel => $axleLabel) {
                 if (! isset($tyreSummary[$wheel])) {
                     continue;
@@ -82,14 +82,27 @@ class SetupEngineerService
                 $t = $tyreSummary[$wheel];
                 $edgeAvg = ($t['inner'] + $t['outer']) / 2.0;
                 if ($edgeAvg > 25.0 && ($t['middle'] - $edgeAvg) >= 2.8) {
+                    $presKey = "{$wheel}_pres_kpa";
+                    $currPres = isset($setup[$presKey]) ? (float) $setup[$presKey] : 0.0;
+                    if ($currPres > 80.0) {
+                        $currPInt = (int) round($currPres);
+                        $sugPInt = max(100, $currPInt - 3);
+                        $currStr = "{$currPInt} kPa";
+                        $sugStr = "{$sugPInt} kPa";
+                        $spoken = "baja la presión en frío {$axleLabel} de {$currPInt} a {$sugPInt} kilopascales";
+                    } else {
+                        $currStr = 'Actual';
+                        $sugStr = '-3 kPa';
+                        $spoken = "baja 3 kilopascales la presión en frío {$axleLabel}";
+                    }
                     $recs[] = [
                         'priority' => $prio++,
                         'category' => 'Presiones',
-                        'parameter' => "Presión en frío {$axleLabel}",
-                        'current' => 'Actual',
-                        'suggested' => '-2 a -4 kPa',
+                        'parameter' => "Cold Pressure {$axleLabel}",
+                        'current' => $currStr,
+                        'suggested' => $sugStr,
                         'reason_es' => "La banda central ({$t['middle']} °C) supera a los bordes ({$edgeAvg} °C), señal de sobrepresión.",
-                        'spoken_short' => "baja 3 kilopascales la presión en frío {$axleLabel}",
+                        'spoken_short' => $spoken,
                     ];
                     break;
                 }
@@ -118,39 +131,52 @@ class SetupEngineerService
         $wantsMoreTraction = str_contains($lowSym, 'atras') || str_contains($lowSym, 'atrás') || str_contains($lowSym, 'tracc') || str_contains($lowSym, 'sobrevir');
 
         if ($wantsMoreTurnIn || (! $wantsMoreTraction && $metrics['avg_understeer_deg'] >= 16.0)) {
-            $frontArb = (string) ($setup['front_arb'] ?? '');
+            $frontArb = trim((string) ($setup['front_arb'] ?? ''));
+            $arbShift = $this->shiftNumericSetting($frontArb, -1.0, 0);
+            $currArbStr = $frontArb !== '' ? $frontArb : 'Actual';
+            $sugArbStr = $arbShift !== null ? $arbShift['suggested'] : '1 clic más blanda';
+            $spokenArb = $arbShift !== null
+                ? "pon la estabilizadora delantera de {$arbShift['curr_spoken']} a {$arbShift['sug_spoken']}"
+                : 'ablanda un clic la estabilizadora delantera';
             $recs[] = [
                 'priority' => $prio++,
                 'category' => 'Balance / Suspensión',
-                'parameter' => 'Barra estabilizadora delantera (Front ARB)',
-                'current' => $frontArb !== '' ? $frontArb : 'Actual',
-                'suggested' => '1 clic más blanda',
+                'parameter' => 'Front ARB (Estabilizadora del.)',
+                'current' => $currArbStr,
+                'suggested' => $sugArbStr,
                 'reason_es' => 'Subviraje sostenido en mitad de curva; ablandar la barra delantera da más mordiente al tren delantero.',
-                'spoken_short' => 'ablanda un clic la estabilizadora delantera',
+                'spoken_short' => $spokenArb,
             ];
         }
 
         if ($wantsMoreTraction || $metrics['late_traction_ratio'] >= 0.35) {
-            $rearArb = (string) ($setup['rear_arb'] ?? '');
+            $rearArb = trim((string) ($setup['rear_arb'] ?? ''));
+            $arbShift = $this->shiftNumericSetting($rearArb, -1.0, 0);
+            $currArbStr = $rearArb !== '' ? $rearArb : 'Actual';
+            $sugArbStr = $arbShift !== null ? $arbShift['suggested'] : '1 clic más blanda';
+            $spokenArb = $arbShift !== null
+                ? "pon la estabilizadora trasera de {$arbShift['curr_spoken']} a {$arbShift['sug_spoken']}"
+                : 'suaviza un clic la estabilizadora trasera para ganar tracción';
             $recs[] = [
                 'priority' => $prio++,
                 'category' => 'Tracción / Salida',
-                'parameter' => 'Barra estabilizadora trasera (Rear ARB)',
-                'current' => $rearArb !== '' ? $rearArb : 'Actual',
-                'suggested' => '1 clic más blanda',
+                'parameter' => 'Rear ARB (Estabilizadora tras.)',
+                'current' => $currArbStr,
+                'suggested' => $sugArbStr,
                 'reason_es' => 'Pérdida de tracción o retraso al dar gas saliendo de vértice; suavizar la trasera estabiliza el eje posterior.',
-                'spoken_short' => 'suaviza un clic la estabilizadora trasera para ganar tracción',
+                'spoken_short' => $spokenArb,
             ];
             if ($hasTc) {
                 $tc = (int) round((float) $setup['tc_level']);
+                $nextTc = min(11, $tc + 1);
                 $recs[] = [
                     'priority' => $prio++,
                     'category' => 'Electrónica',
-                    'parameter' => 'Control de Tracción (TC)',
+                    'parameter' => 'Traction Control (TC)',
                     'current' => (string) $tc,
-                    'suggested' => (string) min(11, $tc + 1),
+                    'suggested' => (string) $nextTc,
                     'reason_es' => 'El eje trasero patina al abrir gas; subir un punto de TC protege la goma en tandas largas.',
-                    'spoken_short' => 'sube un punto el control de tracción',
+                    'spoken_short' => "sube el control de tracción de {$tc} a {$nextTc}",
                 ];
             }
         }
@@ -159,26 +185,48 @@ class SetupEngineerService
         $minFrontRide = (float) ($setup['min_front_ride_mm'] ?? 0.0);
         $minRearRide = (float) ($setup['min_rear_ride_mm'] ?? 0.0);
         if ($minFrontRide > 0.0 && $minFrontRide <= 4.0) {
-            $currRide = isset($setup['lf_ride_mm']) ? number_format((float) $setup['lf_ride_mm'], 0).' mm' : 'Actual';
+            $currRideVal = isset($setup['lf_ride_mm']) ? (float) $setup['lf_ride_mm'] : 0.0;
+            if ($currRideVal > 10.0) {
+                $cInt = (int) round($currRideVal);
+                $sInt = $cInt + 2;
+                $currRide = "{$cInt} mm";
+                $sugRide = "{$sInt} mm";
+                $spokenRide = "sube la altura delantera de {$cInt} a {$sInt} milímetros por bottoming";
+            } else {
+                $currRide = 'Actual';
+                $sugRide = '+2 mm';
+                $spokenRide = 'sube dos milímetros la altura delantera porque haces tope en compresión';
+            }
             $recs[] = [
                 'priority' => $prio++,
                 'category' => 'Alturas / Bottoming',
-                'parameter' => 'Altura delantera (Front Ride Height)',
+                'parameter' => 'Front Ride Height',
                 'current' => $currRide,
-                'suggested' => '+2 mm (o +1 clic muelle del.)',
+                'suggested' => $sugRide,
                 'reason_es' => "El splitter delantero baja hasta {$minFrontRide} mm en compresión y hace tope (bottoming); subir 2 mm evita perder apoyo en rápida.",
-                'spoken_short' => 'sube dos milímetros la altura delantera porque haces tope en compresión',
+                'spoken_short' => $spokenRide,
             ];
         } elseif ($minRearRide > 0.0 && $minRearRide <= 5.0) {
-            $currRide = isset($setup['lr_ride_mm']) ? number_format((float) $setup['lr_ride_mm'], 0).' mm' : 'Actual';
+            $currRideVal = isset($setup['lr_ride_mm']) ? (float) $setup['lr_ride_mm'] : 0.0;
+            if ($currRideVal > 10.0) {
+                $cInt = (int) round($currRideVal);
+                $sInt = $cInt + 2;
+                $currRide = "{$cInt} mm";
+                $sugRide = "{$sInt} mm";
+                $spokenRide = "sube la altura trasera de {$cInt} a {$sInt} milímetros por bottoming";
+            } else {
+                $currRide = 'Actual';
+                $sugRide = '+2 mm';
+                $spokenRide = 'sube dos milímetros la altura trasera para evitar bottoming';
+            }
             $recs[] = [
                 'priority' => $prio++,
                 'category' => 'Alturas / Bottoming',
-                'parameter' => 'Altura trasera (Rear Ride Height)',
+                'parameter' => 'Rear Ride Height',
                 'current' => $currRide,
-                'suggested' => '+2 mm',
+                'suggested' => $sugRide,
                 'reason_es' => "El difusor trasero cae hasta {$minRearRide} mm; subir 2 mm estabiliza el paso por compresiones rápidas.",
-                'spoken_short' => 'sube dos milímetros la altura trasera para evitar bottoming',
+                'spoken_short' => $spokenRide,
             ];
         }
 
@@ -186,24 +234,30 @@ class SetupEngineerService
         $maxSpeed = (float) ($setup['max_speed_kmh'] ?? 0.0);
         if ($wing !== '') {
             if ($wantsMoreTraction || ($metrics['late_traction_ratio'] >= 0.45 && $maxSpeed >= 260.0)) {
+                $wShift = $this->shiftNumericSetting($wing, 1.0, 0);
                 $recs[] = [
                     'priority' => $prio++,
                     'category' => 'Aerodinámica',
-                    'parameter' => 'Alerón trasero (Wing)',
+                    'parameter' => 'Rear Wing (Alerón trasero)',
                     'current' => $wing,
-                    'suggested' => '+1° / +1 clic',
+                    'suggested' => $wShift !== null ? $wShift['suggested'] : '+1° / +1 clic',
                     'reason_es' => 'Pérdida de apoyo trasero saliendo de curva con buena punta; +1 clic de ala estabiliza la trasera.',
-                    'spoken_short' => 'sube un punto el alerón trasero para ganar apoyo',
+                    'spoken_short' => $wShift !== null
+                        ? "sube el alerón trasero de {$wShift['curr_spoken']} a {$wShift['sug_spoken']}"
+                        : 'sube un punto el alerón trasero para ganar apoyo',
                 ];
             } elseif ($wantsMoreTurnIn && $maxSpeed > 0.0 && $maxSpeed <= 252.0) {
+                $wShift = $this->shiftNumericSetting($wing, -1.0, 0);
                 $recs[] = [
                     'priority' => $prio++,
                     'category' => 'Aerodinámica',
-                    'parameter' => 'Alerón trasero (Wing)',
+                    'parameter' => 'Rear Wing (Alerón trasero)',
                     'current' => $wing,
-                    'suggested' => '-1° / -1 clic',
+                    'suggested' => $wShift !== null ? $wShift['suggested'] : '-1° / -1 clic',
                     'reason_es' => "Velocidad punta contenida ({$maxSpeed} km/h) y subviraje; bajar 1 clic de ala libera el morro y da recta.",
-                    'spoken_short' => 'baja un clic de alerón trasero para liberar el morro y ganar punta',
+                    'spoken_short' => $wShift !== null
+                        ? "baja el alerón trasero de {$wShift['curr_spoken']} a {$wShift['sug_spoken']}"
+                        : 'baja un clic de alerón trasero para liberar el morro y ganar punta',
                 ];
             }
         }
@@ -279,6 +333,31 @@ class SetupEngineerService
         }
 
         return $out;
+    }
+
+    /**
+     * Shift a numeric setup string like "5 deg" or "4" by $delta while preserving its unit suffix.
+     *
+     * @return array{suggested: string, curr_spoken: string, sug_spoken: string}|null
+     */
+    private function shiftNumericSetting(string $raw, float $delta, int $decimals = 0): ?array
+    {
+        if ($raw === '' || ! preg_match('/^(-?\d+(?:[.,]\d+)?)\s*(.*)$/', $raw, $m)) {
+            return null;
+        }
+        $curr = (float) str_replace(',', '.', $m[1]);
+        $suffix = trim($m[2]);
+        $next = max(0.0, $curr + $delta);
+
+        $currNum = number_format($curr, $decimals, ',', '');
+        $nextNum = number_format($next, $decimals, ',', '');
+        $suggested = $suffix !== '' ? "{$nextNum} {$suffix}" : $nextNum;
+
+        return [
+            'suggested' => $suggested,
+            'curr_spoken' => $currNum,
+            'sug_spoken' => $nextNum,
+        ];
     }
 
     /**

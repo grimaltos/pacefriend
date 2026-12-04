@@ -37,6 +37,7 @@ const radioForm = useForm({
     spotter_voice_id: radioDefaults.spotter_voice_id || 'es-ES-ElviraNeural',
     groq_api_key: '',
     clear_groq_key: false,
+    groq_daily_limit: radioDefaults.groq_daily_limit ?? 0,
 });
 
 const g61Form = useForm({
@@ -400,6 +401,36 @@ function revoke(id) {
                         <p v-if="groqTestResult" :class="groqTestResult.ok ? 'text-emerald-400' : 'text-rose-400'" class="text-[11px] mt-1 font-medium">
                             {{ groqTestResult.message }}
                         </p>
+
+                        <div v-if="radioDefaults.groq_configured" class="mt-3 pt-3 border-t border-zinc-800/80 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                            <div class="rounded-lg bg-zinc-900/80 border border-zinc-800 px-3 py-2">
+                                <div class="text-zinc-400 font-medium mb-0.5">Consumo hoy ({{ radioDefaults.groq_usage?.date }})</div>
+                                <div class="text-zinc-100 font-mono">
+                                    {{ radioDefaults.groq_usage?.requests_today ?? 0 }} pet. ·
+                                    {{ (radioDefaults.groq_usage?.total_tokens_today ?? 0).toLocaleString('es-ES') }} tok ·
+                                    {{ radioDefaults.groq_usage?.stt_seconds_today ?? 0 }}s audio
+                                </div>
+                                <div v-if="radioDefaults.groq_usage?.ratelimit?.remaining_requests !== undefined" class="text-[10px] text-zinc-500 mt-0.5">
+                                    Cuota Groq restante: {{ radioDefaults.groq_usage.ratelimit.remaining_requests }}/{{ radioDefaults.groq_usage.ratelimit.limit_requests ?? '?' }} req
+                                    <span v-if="radioDefaults.groq_usage.ratelimit.remaining_tokens !== undefined">
+                                        · {{ Number(radioDefaults.groq_usage.ratelimit.remaining_tokens).toLocaleString('es-ES') }} tok
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="rounded-lg bg-zinc-900/80 border border-zinc-800 px-3 py-2 flex items-center justify-between gap-2">
+                                <div>
+                                    <div class="text-zinc-400 font-medium">Límite diario propio</div>
+                                    <div class="text-[10px] text-zinc-500">0 = sin límite · al llegar usa modo local</div>
+                                </div>
+                                <input
+                                    v-model.number="radioForm.groq_daily_limit"
+                                    type="number"
+                                    min="0"
+                                    max="5000"
+                                    class="w-20 rounded-md bg-zinc-950 border border-zinc-700 px-2 py-1 text-xs text-white text-right font-mono focus:outline-none focus:border-emerald-500"
+                                />
+                            </div>
+                        </div>
                     </div>
                 </div>
 

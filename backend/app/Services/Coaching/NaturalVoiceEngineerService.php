@@ -7,6 +7,8 @@ use App\Models\Lap;
 use App\Models\Track;
 use App\Models\User;
 use App\Services\Voice\VoiceSynthesisManager;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
@@ -64,12 +66,13 @@ class NaturalVoiceEngineerService
         $radio = $user->radioSettings();
         $callsign = $user->spokenCallsign();
         $groqKey = $user->resolveGroqApiKey();
+        $groqAllowed = $groqKey !== null && $this->isWithinDailyQuota($radio);
 
         $transcript = trim((string) $directTranscript);
         if ($transcript === '' && filled($audioWavBase64)) {
             $wavBytes = base64_decode((string) $audioWavBase64, true);
             if ($wavBytes !== false && strlen($wavBytes) > 44 && $groqKey !== null) {
-                $transcript = $this->transcribeWithGroqWhisper($wavBytes, $groqKey);
+                $transcript = $this->transcribeWithGroqWhisper($user, $wavBytes, $groqKey);
             }
         }
 
@@ -265,11 +268,12 @@ class NaturalVoiceEngineerService
             }
         }
 
-        // 2. Hybrid Option A: Try Groq Llama 3.3 70B with exact telemetry facts + deterministic pit verification
+        // 2. Hybrid Option A: Try Groq Llama 3.3 70B with exact telemetry facts + short-term radio memory
         $deterministic = $this->resolveDeterministicIntent($callsign, $transcript, $facts, $raceCtx);
+        $history = $this->getVoiceHistory($user);
 
-        if ($groqKey !== null) {
-            $llmResult = $this->askGroqRaceEngineer($callsign, $transcript, $facts, $pendingPit, $groqKey);
+        if ($groqAllowed) {
+            $llmResult = $this->askGroqRaceEngineer($user, $callsign, $transcript, $facts, $pendingPit, $history, $groqKey);
             if ($llmResult !== null) {
                 // Merge pit commands: if LLM returned valid pit commands use them, else preserve deterministic explicit pit commands
                 $cmds = $llmResult['pit_commands'] !== []
@@ -281,6 +285,8 @@ class NaturalVoiceEngineerService
                     $session->update(['active_coaching_plan' => $activePlan !== [] ? $activePlan : null]);
                 }
 
+                $this->appendVoiceHistory($user, $transcript, $llmResult['reply_text']);
+
                 return $this->formatOutput($transcript, $llmResult['reply_text'], $cmds, $radio);
             }
         }
@@ -290,10 +296,12 @@ class NaturalVoiceEngineerService
             $session->update(['active_coaching_plan' => $activePlan !== [] ? $activePlan : null]);
         }
 
+        $this->appendVoiceHistory($user, $transcript, $deterministic['reply_text']);
+
         return $this->formatOutput($transcript, $deterministic['reply_text'], $deterministic['pit_commands'], $radio);
     }
 
-    private function transcribeWithGroqWhisper(string $wavBytes, string $apiKey): string
+    private function transcribeWithGroqWhisper(User $user, string $wavBytes, string $apiKey): string
     {
         $baseUrl = rtrim((string) config('pacefriend.groq.base_url', 'https://api.groq.com/openai/v1'), '/');
         $model = (string) config('pacefriend.groq.stt_model', 'whisper-large-v3-turbo');
@@ -309,6 +317,9 @@ class NaturalVoiceEngineerService
                 ]);
 
             if ($resp->successful()) {
+                $sttSec = max(1, (int) round((strlen($wavBytes) - 44) / 32000));
+                $this->recordGroqUsage($user, $resp, $sttSec, []);
+
                 return trim((string) $resp->json('text', ''));
             }
         } catch (\Throwable) {
@@ -321,13 +332,16 @@ class NaturalVoiceEngineerService
     /**
      * @param  array<string, mixed>  $facts
      * @param  array<string, mixed>|null  $pendingPit
+     * @param  array<int, array{role: string, content: string}>  $history
      * @return array{reply_text: string, pit_commands: array<int, array{action: string, value: int}>}|null
      */
     private function askGroqRaceEngineer(
+        User $user,
         string $callsign,
         string $transcript,
         array $facts,
         ?array $pendingPit,
+        array $history,
         string $apiKey
     ): ?array {
         $baseUrl = rtrim((string) config('pacefriend.groq.base_url', 'https://api.groq.com/openai/v1'), '/');
@@ -358,6 +372,14 @@ PROMPT;
             'pending_pit_proposal' => $pendingPit,
         ], JSON_UNESCAPED_UNICODE);
 
+        $messages = [
+            ['role' => 'system', 'content' => $systemPrompt],
+        ];
+        foreach ($history as $turn) {
+            $messages[] = $turn;
+        }
+        $messages[] = ['role' => 'user', 'content' => (string) $userPayload];
+
         try {
             $resp = Http::timeout(4)
                 ->withToken($apiKey)
@@ -366,15 +388,15 @@ PROMPT;
                     'temperature' => 0.25,
                     'max_tokens' => 260,
                     'response_format' => ['type' => 'json_object'],
-                    'messages' => [
-                        ['role' => 'system', 'content' => $systemPrompt],
-                        ['role' => 'user', 'content' => (string) $userPayload],
-                    ],
+                    'messages' => $messages,
                 ]);
 
             if (! $resp->successful()) {
                 return null;
             }
+
+            $usage = $resp->json('usage', []);
+            $this->recordGroqUsage($user, $resp, 0, is_array($usage) ? $usage : []);
 
             $rawContent = (string) $resp->json('choices.0.message.content', '');
             $decoded = json_decode($rawContent, true);
@@ -787,6 +809,102 @@ PROMPT;
             'stint_degradation' => $stintDeg,
             'driver_profile' => $this->driverProfile->buildVoiceProfileContext($user, $track, $carName, $trackTempC),
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $radio
+     */
+    private function isWithinDailyQuota(array $radio): bool
+    {
+        $limit = (int) ($radio['groq_daily_limit'] ?? 0);
+        if ($limit <= 0) {
+            return true;
+        }
+        $used = (int) ($radio['groq_usage']['requests_today'] ?? 0);
+
+        return $used < $limit;
+    }
+
+    /**
+     * @return array<int, array{role: string, content: string}>
+     */
+    private function getVoiceHistory(User $user): array
+    {
+        $raw = Cache::get("pacefriend:voice_history:{$user->id}");
+
+        return is_array($raw) ? array_values($raw) : [];
+    }
+
+    private function appendVoiceHistory(User $user, string $driverMsg, string $engineerReply): void
+    {
+        $driverMsg = trim($driverMsg);
+        $engineerReply = trim($engineerReply);
+        if ($driverMsg === '' || $engineerReply === '') {
+            return;
+        }
+
+        $history = $this->getVoiceHistory($user);
+        $history[] = ['role' => 'user', 'content' => $driverMsg];
+        $history[] = ['role' => 'assistant', 'content' => $engineerReply];
+
+        if (count($history) > 8) {
+            $history = array_slice($history, -8);
+        }
+
+        Cache::put("pacefriend:voice_history:{$user->id}", $history, now()->addHours(2));
+    }
+
+    /**
+     * @param  array<string, mixed>  $usage
+     */
+    private function recordGroqUsage(User $user, Response $resp, int $sttSeconds, array $usage): void
+    {
+        $today = now()->timezone((string) config('app.timezone', 'Europe/Madrid'))->format('Y-m-d');
+        $prefs = $user->preferences ?? [];
+        $cur = is_array($prefs['groq_usage'] ?? null) ? $prefs['groq_usage'] : [];
+        $sameDay = ($cur['date'] ?? '') === $today;
+
+        $promptTok = (int) ($usage['prompt_tokens'] ?? 0);
+        $compTok = (int) ($usage['completion_tokens'] ?? 0);
+        $totalTok = (int) ($usage['total_tokens'] ?? ($promptTok + $compTok));
+
+        $rateLimit = is_array($cur['ratelimit'] ?? null) ? $cur['ratelimit'] : [];
+        $remReq = $resp->header('x-ratelimit-remaining-requests');
+        $limReq = $resp->header('x-ratelimit-limit-requests');
+        $remTok = $resp->header('x-ratelimit-remaining-tokens');
+        $limTok = $resp->header('x-ratelimit-limit-tokens');
+        $resetReq = $resp->header('x-ratelimit-reset-requests');
+
+        if ($remReq !== '') {
+            $rateLimit['remaining_requests'] = (int) $remReq;
+        }
+        if ($limReq !== '') {
+            $rateLimit['limit_requests'] = (int) $limReq;
+        }
+        if ($remTok !== '') {
+            $rateLimit['remaining_tokens'] = (int) $remTok;
+        }
+        if ($limTok !== '') {
+            $rateLimit['limit_tokens'] = (int) $limTok;
+        }
+        if ($resetReq !== '') {
+            $rateLimit['reset_requests'] = $resetReq;
+        }
+        $rateLimit['updated_at'] = now()->toIso8601String();
+
+        $prefs['groq_usage'] = [
+            'date' => $today,
+            'requests_today' => ($sameDay ? (int) ($cur['requests_today'] ?? 0) : 0) + 1,
+            'stt_seconds_today' => ($sameDay ? (int) ($cur['stt_seconds_today'] ?? 0) : 0) + max(0, $sttSeconds),
+            'prompt_tokens_today' => ($sameDay ? (int) ($cur['prompt_tokens_today'] ?? 0) : 0) + $promptTok,
+            'completion_tokens_today' => ($sameDay ? (int) ($cur['completion_tokens_today'] ?? 0) : 0) + $compTok,
+            'total_tokens_today' => ($sameDay ? (int) ($cur['total_tokens_today'] ?? 0) : 0) + $totalTok,
+            'total_requests' => ((int) ($cur['total_requests'] ?? 0)) + 1,
+            'total_tokens' => ((int) ($cur['total_tokens'] ?? 0)) + $totalTok,
+            'ratelimit' => $rateLimit,
+        ];
+
+        $user->forceFill(['preferences' => $prefs])->save();
     }
 
     /**

@@ -145,6 +145,30 @@ class User extends Authenticatable
             'corner_coaching_enabled' => (bool) ($prefs['corner_coaching_enabled'] ?? true),
             'groq_configured' => $this->resolveGroqApiKey() !== null,
             'has_user_groq_key' => ! empty($prefs['groq_api_key_enc']),
+            'groq_daily_limit' => max(0, min(5000, (int) ($prefs['groq_daily_limit'] ?? 0))),
+            'groq_usage' => $this->normalizedGroqUsage($prefs['groq_usage'] ?? null),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function normalizedGroqUsage(mixed $raw): array
+    {
+        $today = now()->timezone((string) config('app.timezone', 'Europe/Madrid'))->format('Y-m-d');
+        $u = is_array($raw) ? $raw : [];
+        $sameDay = ($u['date'] ?? '') === $today;
+
+        return [
+            'date' => $today,
+            'requests_today' => $sameDay ? (int) ($u['requests_today'] ?? 0) : 0,
+            'stt_seconds_today' => $sameDay ? (int) ($u['stt_seconds_today'] ?? 0) : 0,
+            'prompt_tokens_today' => $sameDay ? (int) ($u['prompt_tokens_today'] ?? 0) : 0,
+            'completion_tokens_today' => $sameDay ? (int) ($u['completion_tokens_today'] ?? 0) : 0,
+            'total_tokens_today' => $sameDay ? (int) ($u['total_tokens_today'] ?? 0) : 0,
+            'total_requests' => (int) ($u['total_requests'] ?? 0),
+            'total_tokens' => (int) ($u['total_tokens'] ?? 0),
+            'ratelimit' => is_array($u['ratelimit'] ?? null) ? $u['ratelimit'] : null,
         ];
     }
 

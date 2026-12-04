@@ -127,6 +127,7 @@ class SettingsController extends Controller
             'spotter_voice_id' => ['nullable', 'string', "in:{$allowedVoices}"],
             'groq_api_key' => ['nullable', 'string', 'max:240'],
             'clear_groq_key' => ['nullable', 'boolean'],
+            'groq_daily_limit' => ['nullable', 'integer', 'min:0', 'max:5000'],
         ]);
 
         $user = $request->user();
@@ -155,6 +156,9 @@ class SettingsController extends Controller
             unset($prefs['groq_api_key_enc']);
         } elseif (! empty(trim((string) ($validated['groq_api_key'] ?? '')))) {
             $prefs['groq_api_key_enc'] = Crypt::encryptString(trim((string) $validated['groq_api_key']));
+        }
+        if (array_key_exists('groq_daily_limit', $validated)) {
+            $prefs['groq_daily_limit'] = max(0, min(5000, (int) ($validated['groq_daily_limit'] ?? 0)));
         }
 
         $user->forceFill(['preferences' => $prefs])->save();

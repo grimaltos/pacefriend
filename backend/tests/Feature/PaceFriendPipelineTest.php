@@ -1933,6 +1933,46 @@ class PaceFriendPipelineTest extends TestCase
         ], $headers)->assertOk();
         $this->assertStringContainsString('Son las ', $timeResp->json('reply_text'));
 
+        // Verify Groq usage tracking, short-term memory (2nd turn), and daily quota fallback
+        $user->forceFill(['preferences' => [
+            'groq_api_key_enc' => \Illuminate\Support\Facades\Crypt::encryptString('gsk_valid_test'),
+            'groq_daily_limit' => 1,
+        ]])->save();
+        $this->app['auth']->forgetGuards();
+        \Illuminate\Support\Facades\Cache::forget("pacefriend:voice_history:{$user->id}");
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'choices' => [['message' => ['content' => json_encode([
+                    'reply_text' => 'Entendido Vicent, vamos con calma.',
+                    'pit_commands' => [],
+                ])]]],
+                'usage' => ['prompt_tokens' => 120, 'completion_tokens' => 15, 'total_tokens' => 135],
+            ], 200, [
+                'x-ratelimit-remaining-requests' => '14399',
+                'x-ratelimit-limit-requests' => '14400',
+                'x-ratelimit-remaining-tokens' => '499865',
+            ]),
+        ]);
+
+        $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => '¿Qué tal me ves hoy?',
+            'race_context' => ['session_type' => 'practice'],
+        ], $headers)->assertOk()->assertJson(['reply_text' => 'Entendido Vicent, vamos con calma.']);
+
+        $user->refresh();
+        $usage = $user->radioSettings()['groq_usage'];
+        $this->assertSame(1, $usage['requests_today']);
+        $this->assertSame(135, $usage['total_tokens_today']);
+        $this->assertSame(14399, $usage['ratelimit']['remaining_requests']);
+
+        // 2nd call hits groq_daily_limit=1 -> falls back cleanly to deterministic local engine (0 Groq calls)
+        $fallbackResp = $this->postJson('/api/v1/telemetry/voice-query', [
+            'transcript' => '¿Qué hora es?',
+            'race_context' => ['session_type' => 'practice'],
+        ], $headers)->assertOk();
+        $this->assertStringContainsString('Son las ', $fallbackResp->json('reply_text'));
+
         // Test Groq connection endpoint
         Http::fake([
             'https://api.groq.com/openai/v1/models' => Http::response(['data' => [['id' => 'llama-3.3-70b-versatile']]], 200),

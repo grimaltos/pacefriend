@@ -123,6 +123,8 @@ class SettingsController extends Controller
             'tyre_temp_alerts' => ['required', 'boolean'],
             'pit_automation_mode' => ['nullable', 'in:confirm,auto,manual_voice'],
             'crewchief_coexistence' => ['nullable', 'boolean'],
+            'spotter_enabled' => ['nullable', 'boolean'],
+            'spotter_voice_id' => ['nullable', 'string', "in:{$allowedVoices}"],
             'groq_api_key' => ['nullable', 'string', 'max:240'],
             'clear_groq_key' => ['nullable', 'boolean'],
         ]);
@@ -142,6 +144,12 @@ class SettingsController extends Controller
         $prefs['crewchief_coexistence'] = array_key_exists('crewchief_coexistence', $validated)
             ? (bool) $validated['crewchief_coexistence']
             : (bool) ($prefs['crewchief_coexistence'] ?? true);
+        $prefs['spotter_enabled'] = array_key_exists('spotter_enabled', $validated)
+            ? (bool) $validated['spotter_enabled']
+            : (bool) ($prefs['spotter_enabled'] ?? false);
+        if (! empty($validated['spotter_voice_id'])) {
+            $prefs['spotter_voice_id'] = $validated['spotter_voice_id'];
+        }
 
         if (! empty($validated['clear_groq_key'])) {
             unset($prefs['groq_api_key_enc']);

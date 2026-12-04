@@ -1948,5 +1948,26 @@ class PaceFriendPipelineTest extends TestCase
         $this->actingAs($user, 'web')->getJson('/live/state')
             ->assertOk()
             ->assertJsonPath('session.setup.wing_setting', '6 deg');
+
+        // Verify native Spotter toggle & 14-clip RAM pack in heartbeat
+        $this->actingAs($user, 'web')->put('/settings/radio', [
+            'voice_id' => 'es-ES-AlvaroNeural',
+            'radio_beep' => true,
+            'pit_wall_fx' => true,
+            'finish_callout_mode' => 'full',
+            'min_clean_laps' => 3,
+            'fuel_alerts' => true,
+            'tyre_temp_alerts' => true,
+            'spotter_enabled' => true,
+            'spotter_voice_id' => 'es-ES-ElviraNeural',
+        ])->assertRedirect();
+
+        $hb = $this->postJson('/api/v1/telemetry/heartbeat', [
+            'state' => 'in_session',
+            'track_name' => 'Spa',
+            'has_spotter_pack' => false,
+        ], $headers)->assertOk();
+        $hb->assertJsonPath('spotter_enabled', true);
+        $this->assertCount(14, $hb->json('spotter_clips'));
     }
 }

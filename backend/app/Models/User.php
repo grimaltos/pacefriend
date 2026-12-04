@@ -122,6 +122,11 @@ class User extends Authenticatable
             $cornerNaming = 'both';
         }
 
+        $spotterVoice = (string) ($prefs['spotter_voice_id'] ?? 'es-ES-ElviraNeural');
+        if (! in_array($spotterVoice, $allowedVoices, true)) {
+            $spotterVoice = 'es-ES-ElviraNeural';
+        }
+
         return [
             'voice_id' => $voice,
             'radio_beep' => (bool) ($prefs['radio_beep'] ?? true),
@@ -134,6 +139,8 @@ class User extends Authenticatable
             'tyre_temp_alerts' => (bool) ($prefs['tyre_temp_alerts'] ?? true),
             'pit_automation_mode' => $pitMode,
             'crewchief_coexistence' => (bool) ($prefs['crewchief_coexistence'] ?? true),
+            'spotter_enabled' => (bool) ($prefs['spotter_enabled'] ?? false),
+            'spotter_voice_id' => $spotterVoice,
             'groq_configured' => $this->resolveGroqApiKey() !== null,
             'has_user_groq_key' => ! empty($prefs['groq_api_key_enc']),
         ];

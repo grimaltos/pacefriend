@@ -21,6 +21,7 @@ import (
 	"github.com/pacefriend/client/internal/engine"
 	"github.com/pacefriend/client/internal/irsdk"
 	"github.com/pacefriend/client/internal/ptt"
+	"github.com/pacefriend/client/internal/spotter"
 	"github.com/pacefriend/client/internal/telemetry"
 	"github.com/pacefriend/client/internal/transport"
 	"github.com/pacefriend/client/internal/tray"
@@ -88,6 +89,8 @@ func main() {
 		APIToken: *apiToken,
 		Logger:   logger,
 	}, pool, evaluator, speaker)
+	spotterMgr := spotter.New()
+	uploader.SetSpotter(spotterMgr, speaker.PreloadSpotterPack)
 	uploader.Start(ctx)
 	defer uploader.Close()
 
@@ -237,6 +240,8 @@ func main() {
 		SampleRateHz: *rateHz,
 		MaxLaps:      *simLaps,
 		Logger:       logger,
+		Spotter:      spotterMgr,
+		SpotterPlay:  speaker.PlaySpotterClip,
 	}, *simMode, *apiURL != "" && *apiToken != "")
 }
 

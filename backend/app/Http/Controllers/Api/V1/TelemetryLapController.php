@@ -981,9 +981,17 @@ class TelemetryLapController extends Controller
             'preferences' => $prefs,
         ])->save();
 
+        $radio = $user->radioSettings();
+        $spotterEnabled = ! empty($radio['spotter_enabled']);
+
         return response()->json([
             'status' => 'ok',
             'audio_settings' => $this->clientAudioSettings($user),
+            'spotter_enabled' => $spotterEnabled,
+            'spotter_voice_id' => $radio['spotter_voice_id'],
+            'spotter_clips' => ($spotterEnabled && ! $request->boolean('has_spotter_pack'))
+                ? $this->radioEngineer->buildSpotterPack($user)
+                : [],
         ]);
     }
 

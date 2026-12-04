@@ -16,6 +16,7 @@ import (
 	"github.com/pacefriend/client/internal/buffer"
 	"github.com/pacefriend/client/internal/coaching"
 	"github.com/pacefriend/client/internal/irsdk"
+	"github.com/pacefriend/client/internal/spotter"
 	"github.com/pacefriend/client/internal/telemetry"
 )
 
@@ -120,9 +121,22 @@ type Uploader struct {
 	speaker   coaching.Speaker
 	logger    *slog.Logger
 	bufPool   sync.Pool
-	jobs      chan uploadJob
-	events    chan asyncEvent
-	wg        sync.WaitGroup
+	jobs           chan uploadJob
+	events         chan asyncEvent
+	wg             sync.WaitGroup
+	spotterMu      sync.Mutex
+	spotter        *spotter.Engine
+	spotterPreload func(context.Context, []coaching.Callout)
+	spotterVoiceID string
+	spotterLoaded  bool
+}
+
+// SetSpotter attaches the local low-latency Spotter engine and its RAM preloader.
+func (u *Uploader) SetSpotter(sp *spotter.Engine, preload func(context.Context, []coaching.Callout)) {
+	u.spotterMu.Lock()
+	u.spotter = sp
+	u.spotterPreload = preload
+	u.spotterMu.Unlock()
 }
 
 // NewUploader constructs a non-blocking HTTP telemetry uploader.
@@ -267,17 +281,22 @@ func (u *Uploader) SendVoiceQuery(ctx context.Context, wavBytes []byte, meta tel
 }
 
 // SendHeartbeat notifies the PaceFriend web panel that the local Windows client is online.
-// Note: Radio volume is controlled exclusively by the local .exe and never overwritten by heartbeat.
+// Also syncs optional native Spotter enabled state & RAM clip pack.
 func (u *Uploader) SendHeartbeat(ctx context.Context, state string, trackName string) error {
 	if u.baseURL == "" {
 		return fmt.Errorf("missing api_url (check pacefriend.json)")
 	}
-	hbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	hbCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	payload, _ := json.Marshal(map[string]string{
-		"state":      state,
-		"track_name": trackName,
+	u.spotterMu.Lock()
+	hasPack := u.spotterLoaded
+	u.spotterMu.Unlock()
+
+	payload, _ := json.Marshal(map[string]any{
+		"state":            state,
+		"track_name":       trackName,
+		"has_spotter_pack": hasPack,
 	})
 
 	req, err := http.NewRequestWithContext(hbCtx, http.MethodPost, u.baseURL+"/api/v1/telemetry/heartbeat", bytes.NewReader(payload))
@@ -299,7 +318,35 @@ func (u *Uploader) SendHeartbeat(ctx context.Context, state string, trackName st
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("heartbeat HTTP %d", resp.StatusCode)
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
+
+	var hbResp struct {
+		SpotterEnabled bool               `json:"spotter_enabled"`
+		SpotterVoiceID string             `json:"spotter_voice_id"`
+		SpotterClips   []coaching.Callout `json:"spotter_clips"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&hbResp); err == nil {
+		u.spotterMu.Lock()
+		sp := u.spotter
+		preload := u.spotterPreload
+		voiceChanged := hbResp.SpotterVoiceID != "" && u.spotterVoiceID != "" && u.spotterVoiceID != hbResp.SpotterVoiceID
+		if voiceChanged {
+			u.spotterLoaded = false
+		}
+		if hbResp.SpotterVoiceID != "" {
+			u.spotterVoiceID = hbResp.SpotterVoiceID
+		}
+		u.spotterMu.Unlock()
+
+		if sp != nil {
+			sp.SetEnabled(hbResp.SpotterEnabled)
+		}
+		if hbResp.SpotterEnabled && len(hbResp.SpotterClips) > 0 && preload != nil {
+			preload(ctx, hbResp.SpotterClips)
+			u.spotterMu.Lock()
+			u.spotterLoaded = true
+			u.spotterMu.Unlock()
+		}
+	}
 	return nil
 }
 

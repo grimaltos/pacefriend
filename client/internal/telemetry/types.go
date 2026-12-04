@@ -172,6 +172,9 @@ type RawFrame struct {
 	DCBrakeBias           float32
 	DCABS                 float32
 	DCTractionControl     float32
+	CarLeftRight          int32
+	PitLimiterOn          bool
+	PlayerTrackSurface    int32
 
 	// 64-car live grid telemetry (fixed stack arrays, zero GC pointers)
 	HasGridArrays       bool

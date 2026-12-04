@@ -8,6 +8,7 @@ import (
 
 	"github.com/pacefriend/client/internal/buffer"
 	"github.com/pacefriend/client/internal/coaching"
+	"github.com/pacefriend/client/internal/spotter"
 	"github.com/pacefriend/client/internal/telemetry"
 	"github.com/pacefriend/client/internal/transport"
 )
@@ -22,6 +23,8 @@ type Config struct {
 	Logger           *slog.Logger
 	OnMetadataChange func(telemetry.SessionMetadata)
 	OnLiveState      func(telemetry.SessionMetadata, telemetry.RaceContext)
+	Spotter          *spotter.Engine
+	SpotterPlay      func(id string)
 }
 
 type carTracker struct {
@@ -30,6 +33,9 @@ type carTracker struct {
 	lastPct       float32
 	wasOffTrack   bool
 	lastOffSec    float64
+	offTrackDurS  float32
+	speedMS       float32
+	hasSpeed      bool
 	offTrackCount int
 	wasOnPitRoad  bool
 	stationarySec float32
@@ -189,6 +195,12 @@ func (r *Runner) ProcessFrame(now time.Time, frame *telemetry.RawFrame) (stop bo
 
 	rc, hazardAheadMeters := r.computeLiveRaceContext(frame, &r.cachedMeta)
 	r.lastRaceCtx = rc
+
+	if r.cfg.Spotter != nil && r.cfg.SpotterPlay != nil {
+		if clipID := r.cfg.Spotter.Step(now, frame, rc.SessionType); clipID != "" {
+			r.cfg.SpotterPlay(clipID)
+		}
+	}
 
 	if r.evaluator != nil {
 		inCombat := rc.SessionType == "race" && rc.InTraffic
@@ -715,14 +727,18 @@ func (r *Runner) computeLiveRaceContext(frame *telemetry.RawFrame, meta *telemet
 			}
 		}
 
-		// Ahead hazard radar: off-track car 130..480m ahead while approaching at racing speed
-		if rc.SessionType != "practice" && !frame.CarIdxOnPitRoad[i] && frame.CarIdxTrackSurface[i] == 0 && frame.Sample.Speed > 28.0 && cPct >= 0 {
-			aheadPct := wrapUnitPct(cPct - playerPct)
-			aheadM := aheadPct * trackMeters
-			if aheadM >= 130.0 && aheadM <= 480.0 {
-				m := int(aheadM)
-				if hazardMeters == 0 || m < hazardMeters {
-					hazardMeters = m
+		// Ahead hazard radar: only trigger for genuinely dangerous slow/stopped/spun cars (not brief 1x wide kerbs!)
+		if rc.SessionType != "practice" && !frame.CarIdxOnPitRoad[i] && frame.Sample.Speed > 28.0 && cPct >= 0 {
+			isSlowOrStopped := r.cars[i].hasSpeed && r.cars[i].speedMS < 16.0
+			isSustainedOffTrack := frame.CarIdxTrackSurface[i] == 0 && (r.cars[i].offTrackDurS >= 1.2 || isSlowOrStopped)
+			if isSlowOrStopped || isSustainedOffTrack {
+				aheadPct := wrapUnitPct(cPct - playerPct)
+				aheadM := aheadPct * trackMeters
+				if aheadM >= 110.0 && aheadM <= 480.0 {
+					m := int(aheadM)
+					if hazardMeters == 0 || m < hazardMeters {
+						hazardMeters = m
+					}
 				}
 			}
 		}
@@ -825,11 +841,25 @@ func (r *Runner) updateCarTracker(idx int, frame *telemetry.RawFrame, meta *tele
 	if dt < 0 || dt > 5.0 {
 		dt = 0
 	}
+	if dt > 0.02 && cPct >= 0 && t.lastPct >= 0 {
+		deltaPct := wrapUnitPct(cPct - t.lastPct)
+		if deltaPct < 0.15 {
+			t.speedMS = (deltaPct * trackMeters) / float32(dt)
+			t.hasSpeed = true
+		}
+	}
 
-	// 1. Off-track mistake counter (debounced 8s per excursion)
-	if offTrack && !t.wasOffTrack && (nowSec-t.lastOffSec) > 8.0 {
-		t.offTrackCount++
-		t.lastOffSec = nowSec
+	// 1. Off-track mistake counter & sustained excursion timer
+	if offTrack {
+		if dt > 0 {
+			t.offTrackDurS += float32(dt)
+		}
+		if !t.wasOffTrack && (nowSec-t.lastOffSec) > 8.0 {
+			t.offTrackCount++
+			t.lastOffSec = nowSec
+		}
+	} else {
+		t.offTrackDurS = 0
 	}
 	t.wasOffTrack = offTrack
 

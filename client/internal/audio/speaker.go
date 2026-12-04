@@ -61,9 +61,10 @@ type Engine struct {
 	logger     *slog.Logger
 	stageDir   string
 
-	mu    sync.RWMutex
-	clips map[string]cachedClip
-	order []string
+	mu           sync.RWMutex
+	clips        map[string]cachedClip
+	spotterClips map[string]coaching.Trigger
+	order        []string
 
 	playCh    chan coaching.Trigger
 	scaledBuf []byte // Owned exclusively by playbackLoop goroutine for zero-lock WAV volume scaling
@@ -93,9 +94,10 @@ func NewEngine(cfg Config) *Engine {
 		apiToken:   strings.TrimSpace(cfg.APIToken),
 		httpClient: httpClient,
 		logger:     cfg.Logger,
-		stageDir:   stageDir,
-		clips:      make(map[string]cachedClip, MaxCachedClips),
-		order:      make([]string, 0, MaxCachedClips),
+		stageDir:     stageDir,
+		clips:        make(map[string]cachedClip, MaxCachedClips),
+		spotterClips: make(map[string]coaching.Trigger, 16),
+		order:        make([]string, 0, MaxCachedClips),
 		playCh:     make(chan coaching.Trigger, 6),
 	}
 	e.muted.Store(cfg.Muted)
@@ -191,6 +193,37 @@ func (e *Engine) Preload(ctx context.Context, plan *coaching.Plan) error {
 		}
 	}
 	return firstErr
+}
+
+// PreloadSpotterPack fetches and caches all Spotter, Flag & Pit-Limiter WAVs in RAM.
+func (e *Engine) PreloadSpotterPack(ctx context.Context, callouts []coaching.Callout) {
+	for _, c := range callouts {
+		if c.ID == "" || c.AudioURL == "" {
+			continue
+		}
+		trg := coaching.Trigger{
+			ID:          c.ID,
+			Phase:       coaching.Phase("spotter"),
+			Text:        c.Text,
+			AudioURL:    c.AudioURL,
+			AudioSHA256: c.AudioSHA256,
+		}
+		if err := e.preloadSingle(ctx, trg); err == nil {
+			e.mu.Lock()
+			e.spotterClips[c.ID] = trg
+			e.mu.Unlock()
+		}
+	}
+}
+
+// PlaySpotterClip fires a preloaded Spotter/Flag/Limiter clip by ID with 0 allocations.
+func (e *Engine) PlaySpotterClip(id string) {
+	e.mu.RLock()
+	trg, ok := e.spotterClips[id]
+	e.mu.RUnlock()
+	if ok {
+		e.Speak(trg)
+	}
 }
 
 // PlayCallouts preloads immediate non-spatial radio callouts (greeting, finish-line time,

@@ -516,6 +516,45 @@ class RadioEngineerService
         return Str::before($trimmed, ' ');
     }
 
+    /**
+     * Synthesize & cache the ultra-snappy local Spotter, Race Flags & Pit-Limiter clip pack
+     * so pacefriend-client.exe can preload all 14 WAVs into RAM and fire at <30ms latency.
+     *
+     * @return array<int, array{id: string, text: string, audio_url: string, audio_sha256: string}>
+     */
+    public function buildSpotterPack(User $user): array
+    {
+        $radio = $user->radioSettings();
+        $spotterRadio = array_merge($radio, [
+            'voice_id' => $radio['spotter_voice_id'] ?? $radio['voice_id'],
+            'radio_beep' => false, // No long beep on lateral spotter calls for instant reaction!
+        ]);
+
+        $phrases = [
+            'spot_left' => 'Coche a la izquierda.',
+            'spot_right' => 'Coche a la derecha.',
+            'spot_three_wide' => 'En medio, tres en paralelo.',
+            'spot_2_left' => 'Dos coches a la izquierda.',
+            'spot_2_right' => 'Dos coches a la derecha.',
+            'spot_clear' => 'Libre.',
+            'flag_green' => '¡Bandera verde, verde, verde!',
+            'flag_yellow' => 'Bandera amarilla, precaución.',
+            'flag_blue' => 'Bandera azul, coche rápido detrás.',
+            'flag_white' => 'Bandera blanca, última vuelta.',
+            'flag_checkered' => 'Bandera a cuadros.',
+            'flag_black' => 'Bandera negra o reparación, pasa por boxes.',
+            'pit_lim_on' => '¡Pon el limitador de boxes!',
+            'pit_lim_off' => '¡Quita el limitador!',
+        ];
+
+        $pack = [];
+        foreach ($phrases as $id => $text) {
+            $pack[] = $this->makeCallout($id, $text, $spotterRadio);
+        }
+
+        return $pack;
+    }
+
     private function spokenSectorLabel(int $sectorNumber): string
     {
         return match ($sectorNumber) {

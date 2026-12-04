@@ -33,6 +33,8 @@ const radioForm = useForm({
     tyre_temp_alerts: radioDefaults.tyre_temp_alerts ?? true,
     pit_automation_mode: radioDefaults.pit_automation_mode || 'confirm',
     crewchief_coexistence: radioDefaults.crewchief_coexistence ?? true,
+    spotter_enabled: radioDefaults.spotter_enabled ?? false,
+    spotter_voice_id: radioDefaults.spotter_voice_id || 'es-ES-ElviraNeural',
     groq_api_key: '',
     clear_groq_key: false,
 });
@@ -333,13 +335,31 @@ function revoke(id) {
                 </div>
 
                 <div class="grid md:grid-cols-2 gap-4 pt-2 border-t border-zinc-800/80">
-                    <label class="flex items-start gap-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800 p-3.5 cursor-pointer">
-                        <input v-model="radioForm.crewchief_coexistence" type="checkbox" class="mt-0.5 rounded border-zinc-700 bg-zinc-950 text-emerald-500" />
-                        <div class="text-xs">
-                            <div class="font-semibold text-zinc-200">Modo Convivencia con CrewChief (Carrera)</div>
-                            <div class="text-zinc-500 mt-0.5">Deja el Spotter lateral a CrewChief y evita repetir tiempos rutinarios en carrera, centrándose en estrategia, lluvia/crossover y ritmo limpio.</div>
+                    <div class="rounded-xl bg-zinc-950/70 border border-zinc-800 p-3.5 space-y-3">
+                        <label class="flex items-start gap-2.5 cursor-pointer">
+                            <input v-model="radioForm.crewchief_coexistence" type="checkbox" class="mt-0.5 rounded border-zinc-700 bg-zinc-950 text-emerald-500" />
+                            <div class="text-xs">
+                                <div class="font-semibold text-zinc-200">Modo Convivencia con CrewChief (Carrera)</div>
+                                <div class="text-zinc-500 mt-0.5">Evita repetir tiempos rutinarios si mantienes CrewChief abierto como spotter.</div>
+                            </div>
+                        </label>
+
+                        <div class="pt-2.5 border-t border-zinc-800/80 space-y-2">
+                            <label class="flex items-start gap-2.5 cursor-pointer">
+                                <input v-model="radioForm.spotter_enabled" type="checkbox" class="mt-0.5 rounded border-zinc-700 bg-zinc-950 text-emerald-500" />
+                                <div class="text-xs">
+                                    <div class="font-semibold text-emerald-300">Spotter Nativo, Banderas y Limitador (PaceFriend)</div>
+                                    <div class="text-zinc-500 mt-0.5">Canta en tiempo real paralelo (izq/der/3 en línea), banderas (verde, amarilla, azul, negra, blanca) y aviso de limitador de boxes para prescindir de CrewChief.</div>
+                                </div>
+                            </label>
+                            <div v-if="radioForm.spotter_enabled" class="pl-6">
+                                <label class="block text-[11px] font-medium text-zinc-400 mb-1">Voz del Spotter</label>
+                                <select v-model="radioForm.spotter_voice_id" class="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500">
+                                    <option v-for="(label, id) in voiceCatalog" :key="id" :value="id">{{ label }}</option>
+                                </select>
+                            </div>
                         </div>
-                    </label>
+                    </div>
 
                     <div class="rounded-xl bg-zinc-950/70 border border-zinc-800 p-3.5">
                         <div class="flex items-center justify-between mb-1">
